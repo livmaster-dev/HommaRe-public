@@ -1,5 +1,83 @@
 # Changelog
 
+## Guest threads get the stack they ask for
+
+- `CreateThread` gives a thread at least its `dwStackSize` and at least the
+  image's `SizeOfStackReserve` (Windows' default), never less than 256 KB and
+  never more than 16 MB. Every thread used to get 256 KB: Hammers of Fate's
+  network threads run a routine with half a megabyte of locals, wrote below
+  their stack into the heap, and the LAN game crashed (in the NDb registry on
+  the client, at game start or later; in the create menu on the host).
+
+## The same arithmetic on every host
+
+- Every target compiles with `-ffp-contract=off` (no FMA contraction, which
+  arm64 did and x86_64 did not) and `-fsigned-char`.
+- The guest's transcendental functions (FSIN, FCOS, FPTAN, FPATAN, FYL2X,
+  FYL2XP1, F2XM1 and the CRT's `_CI*` and `_libm_sse2_*` imports) are a
+  bundled subset of musl's libm (`third_party/musl-libm`), not the host C
+  library's; a NaN they return is the x86 CRT's. FSCALE of an out-of-range
+  scale gives x86's answer on arm64 too.
+- `fp_determinism_tests` hashes the conversions, rounding and libm results and
+  fails where a host computes differently.
+- A translation made before this keeps calling the host's libm until it is
+  regenerated (`tools/build.py --regenerate`).
+
+## iOS: inactive is not background
+
+- SDL3 reports "will resign active" (Control Center, Notification Center, a call
+  banner, the app switcher) as `SDL_EVENT_WILL_ENTER_BACKGROUND`, often twice.
+  The lifecycle watcher now tells inactive from background: inactive pauses the
+  sound only; the game's settings are saved after 2 s inactive or at once in the
+  background, where presentation stops too. Repeated notifications are no-ops,
+  and save requests that pile up are answered by one save.
+- `host_note_app_active`: SDL3 never queues lifecycle events, so the host's
+  "away / just back" state, which keeps a foldable's transient scene sizes from
+  resizing the game, was never set. The watcher sets it now.
+- A multi-game app's launcher hands the lifecycle over to the game module it
+  starts (`platform_ui_hand_over_lifecycle`).
+- The run before's log is also kept in `Documents/Logs` (the newest ten), where
+  the Files app shows it.
+- `RECOMP_IOS_LIFECYCLE_STRESS=<ms>` posts the inactive/active (and every fourth
+  time background) notifications in a loop, for a lifecycle test with nobody at
+  the device.
+
+## Touch: a stack dragged and held still splits
+
+- Hover gestures: a finger that rests ~0.7 s during a drag the game marks
+  `RECOMP_TOUCH_DRAG_SPLIT` (256 in `recomp_touch_context`) holds Shift until the
+  drop, and a little past it, so the game's own "Shift + drop" (a split window)
+  sees it. Moving the finger 40 points on lets Shift go. `TouchMapper::split_ring`
+  reports the count-down; iOS draws it as a ring around the finger
+  (`platform_ui_split_ring`), with a tick once Shift is down.
+- A hover drag of the interface is no longer snapped onto the window's edges: a
+  dragged item near the bottom edge stayed glued to the last row instead of
+  following the finger.
+- Key events the touch path pushes carry the modifiers it holds. They carried
+  none, and the host takes a modifier's state from an event's `mod`, so a
+  touch-held Shift (or a pad button bound to one) never reached the game.
+
+## SSE arithmetic in the guest's rounding mode
+
+- `X86.mxcsr` holds the guest's MXCSR. The CRT's `_control87`/`_controlfp_s`
+  set it along with the x87 control word, as the UCRT does on x86, and
+  `LDMXCSR`/`STMXCSR` load and read it (STMXCSR returned a constant 0x1f80).
+- Its rounding field is the host's rounding mode (MXCSR on x86-64, FPCR on
+  AArch64, `fesetround` elsewhere) while translated code runs, so SSE
+  arithmetic and conversions round the way the guest asked; host code still
+  runs to nearest. `imports_dispatch` switches around each shim, `guest_call`
+  and the landings of a guest longjmp or SEH unwind switch back; a new thread
+  starts at 0x1f80. No cost while the guest rounds to nearest.
+- Heroes V (all three games) calls `_control87(0xa031f, ~0)` - round toward
+  zero - and parses its game database with SSE arithmetic, then checksums the
+  result for multiplayer: rounding to nearest made "0.05" 0x3d4cccce instead of
+  0x3d4ccccc, so the game database checksum differed from the original game's
+  and an original host refused HommaRe ("Client Game Database checksum does not
+  match Host Game Database checksum"). The game's simulation computes in that
+  mode too.
+- FST to a float rounds per the x87 RC whatever the host's mode (it assumed
+  nearest), and FBSTP works out nearest-even itself.
+
 ## Sockets on every platform
 
 - `runtime/winsock.cpp` runs on the platform layer's sockets: `platform/os.h`
@@ -48,6 +126,22 @@
   while the profile's list is empty; once a server answered, the most recent one is.
 - `RECOMP_AUTO_KEYS` takes `text:...`, typed into such a prompt.
 - The settings menu's TrueType canvas moved to `runtime/gdi32_canvas.h`, shared with it.
+
+## A GS login without the password (ubi-gs)
+
+- `runtime/gs_login.cpp`: when a GS title's server list came from a server the player
+  chose, the password its router LOGIN carries is a token instead,
+  base64url(scrypt(password, "ubi-gs login v1\0" + server id + "\0" + lower(name),
+  N 2^13, r 8, p 1, 12 bytes)), 16 characters. The server id is servers.ini's
+  `[Servers] ServerID=<hex>`, else the chosen address (`host:port`), which the stand-in
+  reads from the body the game gets.
+- A server whose servers.ini carries `LoginNonce=<hex>` gets `~r:` + token once
+  (registration) and then `~1:` + base64url(HMAC-SHA256(V, nonce)[0..12]), V =
+  HMAC-SHA256(token, "ubi-gs verifier v1"); the profile's `ubi-gs-logins.txt` keeps
+  which server, name and token fingerprint registered (a refused `~1:` drops its line).
+- `native_seam.h`: `recomp_gs_login_password` and `recomp_gs_login_result`, for the
+  game's native hooks on its SDK's login and the router's answer.
+- `sha256.h` gives the raw digest (`Sha256::digest`).
 
 ## Linux
 
