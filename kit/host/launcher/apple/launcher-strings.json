@@ -1562,6 +1562,18 @@
    "pl": "Zainstaluj ją z GOG.com: zaloguj się, a aplikacja pobierze posiadane gry. Masz już pliki? Skopiuj instalator offline GOG (setup_….exe z jego …-1.bin) na to urządzenie przez aplikację Pliki lub Findera, a potem wybierz tutaj oba pliki albo ich folder. Folder z zainstalowaną grą też się nada.",
    "zh-Hans": "从 GOG.com 安装：登录后，应用会下载你拥有的游戏。已经有文件了？用“文件”App 或访达将你的 GOG 离线安装程序（setup_….exe 及其 …-1.bin）拷贝到本设备，然后在这里选择这两个文件或它们所在的文件夹。已安装游戏的文件夹也可以。"
   },
+  "notFoundDetail.iosInstaller.linux": {
+   "en": "Copy your GOG offline installer (setup_….exe with its …-1.bin) to this device with the Files app or Finder, then choose both files or their folder here. A folder with the installed game works too.",
+   "ru": "Скопируйте офлайн-инсталлятор GOG (setup_….exe и его …-1.bin) на устройство через «Файлы» или Finder и выберите здесь оба файла или их папку. Подойдёт и папка установленной игры.",
+   "cs": "Zkopírujte offline instalátor GOG (setup_….exe s jeho …-1.bin) do zařízení přes aplikaci Soubory nebo Finder a pak zde vyberte oba soubory nebo jejich složku. Poslouží i složka s nainstalovanou hrou.",
+   "de": "Kopiere deinen GOG-Offline-Installer (setup_….exe mit der zugehörigen …-1.bin) mit der App „Dateien“ oder dem Finder auf dieses Gerät und wähle hier beide Dateien oder ihren Ordner aus. Ein Ordner mit dem installierten Spiel geht auch.",
+   "es": "Copia tu instalador offline de GOG (setup_….exe con su …-1.bin) a este dispositivo con la app Archivos o el Finder y luego elige aquí ambos archivos o su carpeta. También sirve una carpeta con el juego instalado.",
+   "fr": "Copiez votre installeur hors ligne GOG (setup_….exe avec son …-1.bin) sur cet appareil avec l’app Fichiers ou le Finder, puis choisissez ici les deux fichiers ou leur dossier. Un dossier contenant le jeu installé convient aussi.",
+   "it": "Copia l’installer offline GOG (setup_….exe con il relativo …-1.bin) su questo dispositivo con l’app File o il Finder, poi scegli qui entrambi i file o la loro cartella. Va bene anche una cartella con il gioco installato.",
+   "hu": "Másold a GOG offline telepítőt (setup_….exe a hozzá tartozó …-1.bin fájllal) erre az eszközre a Fájlok appal vagy a Finderrel, majd válaszd ki itt mindkét fájlt vagy a mappájukat. A telepített játék mappája is megfelel.",
+   "pl": "Skopiuj instalator offline GOG (setup_….exe z jego …-1.bin) na to urządzenie przez aplikację Pliki lub Findera, a potem wybierz tutaj oba pliki albo ich folder. Folder z zainstalowaną grą też się nada.",
+   "zh-Hans": "用“文件”App 或访达将你的 GOG 离线安装程序（setup_….exe 及其 …-1.bin）拷贝到本设备，然后在这里选择这两个文件或它们所在的文件夹。已安装游戏的文件夹也可以。"
+  },
   "phasePatching": {
    "en": "Applying the update",
    "ru": "Установка обновления",

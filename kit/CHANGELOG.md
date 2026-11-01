@@ -1,5 +1,28 @@
 # Changelog
 
+## Android and Chromebooks
+
+- `--target android` builds for `x86_64` and `arm64-v8a`, one CMake tree per
+  ABI (`build/android-native/<abi>`, the stub in `build/android-stub/<abi>`);
+  the expansions ride in the APK as `libgame.<id>.so` beside `libmain.so`.
+  NDK r29 (`#embed`).
+- The native launcher (`host/launcher/linux/`) runs on Android: the installer
+  and the game folder come through the system picker, and innoextract reads
+  the installer through its descriptors, without copying the `.bin`.
+- The device form is chosen at run time: desktop (ChromeOS, Android's desktop
+  windowing, keyboard and mouse at start) or touch; `RECOMP_DEVICE_FORM`
+  overrides it. Each form has its own ui-mods folder.
+- Vulkan: the instance takes `VK_KHR_android_surface`; a surface Android takes
+  away (the app in the background, another activity over it) is made again on
+  the next acquire, the queue made idle outside the device lock as for an
+  out-of-date swapchain.
+- `RECOMP_VULKAN_BC=0` decodes DXT on the CPU and `RECOMP_VULKAN_VFETCH=0`
+  skins on the CPU on any device, as on GPUs without them; the DXT decode
+  keeps the upload's row pitch.
+- The launcher's hint for a missing game on Android is the installer one
+  without the GOG.com download, which only the Apple launcher has
+  (`notFoundDetail.iosInstaller.linux`).
+
 ## Guest threads get the stack they ask for
 
 - `CreateThread` gives a thread at least its `dwStackSize` and at least the
