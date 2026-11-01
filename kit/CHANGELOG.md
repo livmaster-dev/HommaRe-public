@@ -19,9 +19,9 @@
 - `RECOMP_VULKAN_BC=0` decodes DXT on the CPU and `RECOMP_VULKAN_VFETCH=0`
   skins on the CPU on any device, as on GPUs without them; the DXT decode
   keeps the upload's row pitch.
-- The launcher's hint for a missing game on Android is the installer one
-  without the GOG.com download, which only the Apple launcher has
-  (`notFoundDetail.iosInstaller.linux`).
+- The native launcher takes a string's `.android` variant on Android, as its
+  `.linux` one elsewhere: the hint for a missing game there is the installer
+  one, without the GOG.com download only the Apple launcher has.
 
 ## Guest threads get the stack they ask for
 

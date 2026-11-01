@@ -13,7 +13,8 @@ placeholders it names, and that LauncherCatalog.swift is the JSON as it is
 now. --write regenerates that file: the JSON in a Swift raw string, read
 once at start, so the app needs no resource file for it. The native launcher
 on Linux (host/launcher/linux/) embeds the JSON itself at build time and
-prefers an entry's ".linux" variant where there is one.
+prefers an entry's ".linux" variant where there is one, on Android its
+".android" one.
 """
 
 import argparse

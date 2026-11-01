@@ -149,9 +149,10 @@ void choose_language(const std::string &code) {
 std::string t(const char *key, const Args &args) {
     const auto &strings = catalog().strings;
     // The desktop's own words (a distribution's innoextract, a file manager)
-    // are not Android's, which carries its innoextract in the APK.
+    // are not Android's, which carries its innoextract in the APK; Android
+    // has a few of its own (".android").
 #ifdef __ANDROID__
-    auto it = strings.end();
+    auto it = strings.find(std::string(key) + ".android");
 #else
     auto it = strings.find(std::string(key) + ".linux");
 #endif
