@@ -952,6 +952,20 @@ void Model::reveal_saves() {
     open_folder(profile_dir_);
 }
 
+void Model::share_logs() {
+#ifdef __ANDROID__
+    android::share_logs();
+#endif
+}
+
+bool Model::can_share_logs() {
+#ifdef __ANDROID__
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool Model::can_reveal() {
 #ifdef __ANDROID__
     return false;

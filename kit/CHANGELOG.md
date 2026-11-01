@@ -63,6 +63,15 @@
   and a versionCode that grows with it (a release tag's number times 1000
   plus the commits since). Its resources keep their names, which
   tools/check_bundle.py goes by.
+- Logs on Android: the host's stdout and stderr go to a file as well as
+  logcat (`<the app's files>/Logs/host-<start>.log`, the newest ten runs;
+  past 32 MB a run keeps its start and its last part), written by the
+  descriptors themselves, so what a crash prints on its way out is in it.
+  How the runs before ended (Android 11 and later: a native crash's
+  tombstone, an ANR's traces) and a Java exception are kept beside them. The
+  launcher's Settings (Logs, Send…) and the app icon's long-press shortcut
+  (Send logs, which needs neither the game nor SDL) zip the newest three
+  runs with the device's details and hand them to the share sheet.
 - Back on Android (the gesture, the button, a key) is a native screen's own
   Back while one is up, else the game's and the launcher's Escape; Escape on
   a keyboard goes to a native screen too. Android 16 used to put the whole

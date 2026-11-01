@@ -225,6 +225,10 @@ class Model {
     // Whether this platform has a file manager to show a folder in (not on
     // Android, where the game and the saves are in the app's own storage).
     static bool can_reveal();
+    // The logs to the system's share sheet, for a bug report (Android: a
+    // player has no other way to reach them).
+    void share_logs();
+    static bool can_share_logs();
 
   private:
     struct Shared;

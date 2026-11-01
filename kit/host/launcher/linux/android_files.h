@@ -40,4 +40,9 @@ void pick(bool folder, const std::string &games_dir, const std::vector<std::stri
 // its installs are done.
 void forget_picked();
 
+// Hands the logs (the host's runs, how the runs before ended, the device) to
+// the system's share sheet, zipped (RecompActivity.shareLogs). On the main
+// thread.
+void share_logs();
+
 } // namespace launcher::native::android

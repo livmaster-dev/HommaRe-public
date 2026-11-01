@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app icon's long-press menu: Send logs (LogsActivity), reachable
+     when the game crashes before its launcher is up. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="send_logs"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_send"
+        android:shortcutShortLabel="@string/send_logs"
+        android:shortcutLongLabel="@string/send_logs_long">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="@bundle_id@"
+            android:targetClass="dev.recompkit.LogsActivity" />
+    </shortcut>
+</shortcuts>

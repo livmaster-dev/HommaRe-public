@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <jni.h>
 #include <mutex>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -293,6 +294,20 @@ Outcome materialize_tree(const ::launcher::Picked &picked, const std::string &ga
 void forget_picked() {
     close_kept();
     remove_tree(staging_dir());
+}
+
+void share_logs() {
+    auto *e = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+    jclass c = e ? e->FindClass("dev/recompkit/RecompActivity") : nullptr;
+    jmethodID m = c ? e->GetStaticMethodID(c, "shareLogs", "()V") : nullptr;
+    if (m)
+        e->CallStaticVoidMethod(c, m);
+    if (e && e->ExceptionCheck()) {
+        e->ExceptionDescribe();
+        e->ExceptionClear();
+    }
+    if (c)
+        e->DeleteLocalRef(c);
 }
 
 std::string data_dir() {

@@ -2053,6 +2053,42 @@
    "hu": "Telepítsd a játékot a GOG offline telepítőjéből (setup_….exe a hozzá tartozó .bin fájllal), vagy add meg az indítónak a mappát, ahová a GOG-verzió telepítve van.",
    "pl": "Zainstaluj grę z instalatora offline GOG (setup_….exe z jego plikiem .bin) albo wskaż launcherowi folder, w którym zainstalowana jest wersja z GOG.",
    "zh-Hans": "用你的 GOG 离线安装程序（setup_….exe 及其 .bin）安装游戏，或为启动器指定 GOG 版本的安装文件夹。"
+  },
+  "logsLabel": {
+   "en": "Logs",
+   "ru": "Журналы",
+   "cs": "Protokoly",
+   "de": "Protokolle",
+   "es": "Registros",
+   "fr": "Journaux",
+   "it": "Log",
+   "hu": "Naplók",
+   "pl": "Dzienniki",
+   "zh-Hans": "日志"
+  },
+  "logsHint": {
+   "en": "For a bug report: the last runs and how they ended.",
+   "ru": "Для отчёта об ошибке: последние запуски и как они закончились.",
+   "cs": "Pro hlášení chyby: poslední spuštění a jak skončila.",
+   "de": "Für einen Fehlerbericht: die letzten Starts und wie sie endeten.",
+   "es": "Para informar de un error: las últimas ejecuciones y cómo terminaron.",
+   "fr": "Pour signaler un bug : les derniers lancements et leur fin.",
+   "it": "Per segnalare un errore: gli ultimi avvii e come sono finiti.",
+   "hu": "Hibajelentéshez: az utolsó indítások és hogyan értek véget.",
+   "pl": "Do zgłoszenia błędu: ostatnie uruchomienia i jak się zakończyły.",
+   "zh-Hans": "用于报告问题：最近几次运行及其结束方式。"
+  },
+  "sendLogs": {
+   "en": "Send…",
+   "ru": "Отправить…",
+   "cs": "Odeslat…",
+   "de": "Senden…",
+   "es": "Enviar…",
+   "fr": "Envoyer…",
+   "it": "Invia…",
+   "hu": "Küldés…",
+   "pl": "Wyślij…",
+   "zh-Hans": "发送…"
   }
  }
 }

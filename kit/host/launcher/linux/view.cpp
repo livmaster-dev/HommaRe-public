@@ -1479,6 +1479,24 @@ float skin_settings(Ui &u, float H, bool draw) {
         }
         y += h + 14;
     }
+    if (Model::can_share_logs()) {
+        // The logs, for a report of a problem.
+        if (draw)
+            divider(u, x, y + 6, w);
+        y += 14 + 14;
+        const float bw = button_width(u, Kind::Small, t("sendLogs"));
+        const Style small{Face::Body, 13, skin_color::ink_muted};
+        const auto ls = u.wrap(t("logsHint"), small, w - bw - 14);
+        const float bh = u.line(label) + 2 + u.height(ls.size(), small);
+        const float h = std::max(bh, 38.0f);
+        if (draw) {
+            u.say(x, y + (h - bh) / 2, t("logsLabel"), label);
+            u.lines(x, y + (h - bh) / 2 + u.line(label) + 2, w - bw - 14, ls, small);
+            skin_button(u, Kind::Small, x + w - bw, y + (h - 38) / 2, bw, t("sendLogs"), "sendlogs",
+                        [&m] { m.share_logs(); });
+        }
+        y += h + 14;
+    }
     const float bw = button_width(u, Kind::Dialog, t("done"));
     const float natural = y + 50 + 60;
     if (draw) {
@@ -1552,6 +1570,15 @@ float flat_settings(Ui &u, float H, bool draw) {
         row(r.title, r.choices, r.chosen, "set:" + r.title, r.choose);
     row(t("gpuSkin"), {t("on"), t("off")}, m.gpu_skin() ? 0 : 1, "set:gpuskin",
         [&m](int i) { m.set_gpu_skin(i == 0); });
+    if (Model::can_share_logs()) {
+        if (draw)
+            u.say(x, y, t("logsLabel"), label);
+        y += u.line(label) + 8;
+        if (draw)
+            ghost_button(u, x, y, ghost_width(u, t("sendLogs")), t("sendLogs"), "sendlogs",
+                         [&m] { m.share_logs(); });
+        y += 42 + 10;
+    }
     y += 6;
     const float bw = std::max(110.0f, ghost_width(u, t("done")));
     if (draw) {

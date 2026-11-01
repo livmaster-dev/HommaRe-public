@@ -79,6 +79,7 @@ public class RecompActivity extends SDLActivity {
         // window the player sizes, so nothing is locked there.
         if (!sDesktop && getResources().getConfiguration().smallestScreenWidthDp >= 600)
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
+        Logs.recordCrashes(this);
         unpackControlLayouts();
         File resources = getExternalFilesDir(null);
         if (resources != null) {
@@ -808,6 +809,13 @@ public class RecompActivity extends SDLActivity {
         File f = gogVaultFile();
         if (f != null)
             f.delete();
+    }
+
+    /** The launcher's Send logs (host/launcher/linux model.cpp share_logs): Logs.share. */
+    public static void shareLogs() {
+        final RecompActivity a = sActivity;
+        if (a != null)
+            Logs.share(a);
     }
 
     /** The game's command function for the native screen up (platform_ui_native_screen). */

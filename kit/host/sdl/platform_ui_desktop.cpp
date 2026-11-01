@@ -21,12 +21,16 @@
 #include "../present.h"
 #include "game_config.h"
 #include <android/log.h>
+#include <fcntl.h>
+#include <filesystem>
+#include <time.h>
 #include <jni.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <thread>
+#include <vector>
 #include <unistd.h>
 
 namespace {
@@ -87,31 +91,134 @@ bool android_desktop() {
     return desktop;
 }
 
-// An app has no console: the host's stdout and stderr go to logcat (tag
-// "recomp"), a line at a time.
+// Each line of `buf` (with what the last call left in `line`) to logcat.
+void logcat_lines(std::string &line, const char *buf, ssize_t n) {
+    for (ssize_t i = 0; i < n; ++i) {
+        if (buf[i] == '\n') {
+            __android_log_write(ANDROID_LOG_INFO, "recomp", line.c_str());
+            line.clear();
+        } else
+            line.push_back(buf[i]);
+    }
+}
+
+// The runs the Logs folder keeps: host-<start>.log (and the parts a long run
+// goes on in, host-<start>.<n>.log), the newest ten. A name's run is its part
+// up to the first dot.
+void prune_logs(const std::string &dir, size_t keep) {
+    std::error_code ec;
+    std::vector<std::string> runs;
+    for (const auto &e : std::filesystem::directory_iterator(dir, ec)) {
+        const std::string name = e.path().filename().string();
+        if (name.rfind("host-", 0) == 0)
+            runs.push_back(name.substr(0, name.find('.')));
+    }
+    std::sort(runs.begin(), runs.end()); // the names sort by time
+    runs.erase(std::unique(runs.begin(), runs.end()), runs.end());
+    for (size_t i = 0; i + keep < runs.size(); ++i)
+        for (const auto &e : std::filesystem::directory_iterator(dir, ec)) {
+            const std::string name = e.path().filename().string();
+            if (name.rfind(runs[i] + ".", 0) == 0)
+                std::filesystem::remove(e.path(), ec);
+        }
+}
+
+int open_log(const std::string &path) {
+    return open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+}
+
+// An app has no console: the host's stdout and stderr go to a file a player
+// can send (<the app's files>/Logs/host-<start>.log, the newest ten runs;
+// the launcher's Settings share them, RecompActivity.shareLogs) and to
+// logcat (tag "recomp"), a line at a time. The descriptors are the file
+// itself, so what a crash prints on its way out is in it; a thread follows
+// the file into logcat. Past 32 MB a run goes on in a second part and
+// further parts replace it: the start and the end are kept, a flood (one
+// line a frame) costs at most 64 MB. Once a process: a game module's copy
+// finds RECOMP_HOST_LOG_FILE set.
 void redirect_stdio_to_logcat() {
     static bool done = false;
-    int fds[2];
-    if (done || pipe(fds) != 0)
+    if (done || getenv("RECOMP_HOST_LOG_FILE"))
         return;
     done = true;
     setvbuf(stdout, nullptr, _IOLBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
-    dup2(fds[1], STDOUT_FILENO);
-    dup2(fds[1], STDERR_FILENO);
-    close(fds[1]);
-    std::thread([fd = fds[0]]() {
+    const char *external = SDL_GetAndroidExternalStoragePath();
+    std::string dir, base;
+    int out = -1;
+    if (external && *external) {
+        dir = std::string(external) + "/Logs";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        prune_logs(dir, 9);
+        char name[48];
+        const time_t now = time(nullptr);
+        struct tm tm{};
+        localtime_r(&now, &tm);
+        strftime(name, sizeof name, "host-%Y-%m-%d_%H%M%S", &tm);
+        base = dir + "/" + name;
+        out = open_log(base + ".log");
+    }
+    if (out < 0) {
+        // No files folder: logcat alone, through a pipe.
+        int fds[2];
+        if (pipe(fds) != 0)
+            return;
+        dup2(fds[1], STDOUT_FILENO);
+        dup2(fds[1], STDERR_FILENO);
+        close(fds[1]);
+        std::thread([fd = fds[0]]() {
+            std::string line;
+            char buf[1024];
+            ssize_t n;
+            while ((n = read(fd, buf, sizeof buf)) > 0)
+                logcat_lines(line, buf, n);
+        }).detach();
+        return;
+    }
+    setenv("RECOMP_HOST_LOG_FILE", (base + ".log").c_str(), 1);
+    dup2(out, STDOUT_FILENO);
+    dup2(out, STDERR_FILENO);
+    close(out);
+    std::thread([base]() {
+        constexpr off_t kPart = 32 << 20;
+        int part = 1;
+        std::string path = base + ".log";
+        int in = open(path.c_str(), O_RDONLY | O_CLOEXEC);
         std::string line;
-        char buf[1024];
-        ssize_t n;
-        while ((n = read(fd, buf, sizeof buf)) > 0)
-            for (ssize_t i = 0; i < n; ++i) {
-                if (buf[i] == '\n') {
-                    __android_log_write(ANDROID_LOG_INFO, "recomp", line.c_str());
-                    line.clear();
-                } else
-                    line.push_back(buf[i]);
+        char buf[4096];
+        off_t size = 0;
+        while (in >= 0) {
+            const ssize_t n = read(in, buf, sizeof buf);
+            if (n > 0) {
+                size += n;
+                logcat_lines(line, buf, n);
+                continue;
             }
+            if (size < kPart) {
+                usleep(50 * 1000);
+                continue;
+            }
+            // The next part, the one before it (not the first) dropped.
+            const std::string next = base + "." + std::to_string(part + 1) + ".log";
+            const int fd = open_log(next);
+            if (fd < 0) {
+                usleep(50 * 1000);
+                continue;
+            }
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+            while ((size = read(in, buf, sizeof buf)) > 0) // what came before the switch
+                logcat_lines(line, buf, size);
+            close(in);
+            if (part > 1)
+                unlink(path.c_str());
+            ++part;
+            path = next;
+            size = 0;
+            in = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        }
     }).detach();
 }
 } // namespace

@@ -48,6 +48,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <!-- "Open with" on a ZIP of the game imports it. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -58,6 +59,17 @@
         <!-- GOG.com's sign-in page, for installing from the player's library. -->
         <activity android:name="dev.recompkit.GogSignInActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:exported="false" />
+        <!-- The app icon's Send logs shortcut: the logs without the game. -->
+        <activity android:name="dev.recompkit.LogsActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:exported="true" />
+        <!-- The logs' archive the share sheet sends (Logs.share). -->
+        <provider android:name="dev.recompkit.LogsProvider"
+            android:authorities="${applicationId}.logs"
+            android:grantUriPermissions="true"
             android:exported="false" />
         <service android:name="dev.recompkit.ImportService"
             android:foregroundServiceType="dataSync"
