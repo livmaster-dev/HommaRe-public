@@ -91,6 +91,20 @@ public class RecompActivity extends SDLActivity {
         }
         super.onCreate(savedInstanceState);
         sActivity = this;
+        // SDL's hidden text field (SDLDummyEdit), focused while the game takes
+        // typing, keeps an EditText's frame: drawn over the game as a thin
+        // box across the screen. It goes in without one.
+        if (mLayout != null)
+            mLayout.setOnHierarchyChangeListener(new android.view.ViewGroup.OnHierarchyChangeListener() {
+                @Override
+                public void onChildViewAdded(View parent, View child) {
+                    if (child instanceof android.widget.EditText)
+                        child.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+                }
+
+                @Override
+                public void onChildViewRemoved(View parent, View child) {}
+            });
         takeViewIntent(getIntent());
     }
 
@@ -724,6 +738,41 @@ public class RecompActivity extends SDLActivity {
         File f = gogVaultFile();
         if (f != null)
             f.delete();
+    }
+
+    private static SplitRingView sRing;
+
+    /**
+     * The split ring over the game (host/sdl/platform_ui_desktop.cpp
+     * platform_ui_split_ring): hidden, or centred on (x, y) in the window's
+     * pixels and filled to `progress`. The host calls it only when that
+     * changes; a full ring answers with the device's tick.
+     */
+    public static void splitRing(boolean visible, float x, float y, float progress) {
+        final RecompActivity a = sActivity;
+        if (a == null)
+            return;
+        a.runOnUiThread(() -> {
+            if (sRing == null) {
+                if (!visible || mLayout == null)
+                    return;
+                sRing = new SplitRingView(a);
+                int d = Math.round(SplitRingView.SIZE * a.getResources().getDisplayMetrics().density);
+                mLayout.addView(sRing, new android.widget.RelativeLayout.LayoutParams(d, d));
+            }
+            if (!visible) {
+                sRing.setVisibility(View.GONE);
+                sRing.setProgress(0);
+                return;
+            }
+            float half = sRing.getLayoutParams().width / 2f;
+            sRing.setTranslationX(x - half);
+            sRing.setTranslationY(y - half);
+            sRing.bringToFront();
+            sRing.setVisibility(View.VISIBLE);
+            if (sRing.setProgress(progress))
+                hapticTap();
+        });
     }
 
     /** Shows GOG's sign-in page; the code comes back through nativeGogCode. */

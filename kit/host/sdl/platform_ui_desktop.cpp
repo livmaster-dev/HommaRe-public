@@ -8,6 +8,7 @@
 #if defined(__APPLE__)
 #include "../../runtime/layout.h"
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <stdio.h>
@@ -233,7 +234,33 @@ bool platform_ui_handle_lifecycle(const SDL_Event &event) {
 }
 
 void platform_ui_camera_buttons(SDL_Window *, bool, bool, void (*)(int)) {}
-void platform_ui_split_ring(SDL_Window *, bool, double, double, double) {}
+void platform_ui_split_ring(SDL_Window *, bool visible, double x, double y, double progress) {
+#ifdef __ANDROID__
+    // RecompActivity.splitRing draws it (SplitRingView), as RecompSplitRing
+    // does on iOS; asked every turn, so told only what changed.
+    static bool shown = false;
+    static double last_x = -1, last_y = -1, last_p = -1;
+    if (!visible && !shown)
+        return;
+    if (visible && shown && std::abs(x - last_x) < 0.5 && std::abs(y - last_y) < 0.5 &&
+        std::abs(progress - last_p) < 0.01)
+        return;
+    shown = visible;
+    last_x = x, last_y = y, last_p = progress;
+    static bool logged_method = false, logged_call = false;
+    JNIEnv *env = haptics_env();
+    jclass cls = env ? haptics_activity_class(env) : nullptr;
+    if (!cls)
+        return;
+    jmethodID m = env->GetStaticMethodID(cls, "splitRing", "(ZFFF)V");
+    if (jni_failed(env, "[split] GetStaticMethodID(splitRing) failed", &logged_method) || !m)
+        return;
+    env->CallStaticVoidMethod(cls, m, jboolean(visible), jfloat(x), jfloat(y), jfloat(progress));
+    jni_failed(env, "[split] CallStaticVoidMethod(splitRing) failed", &logged_call);
+#else
+    (void)visible, (void)x, (void)y, (void)progress;
+#endif
+}
 void platform_ui_hand_over_lifecycle() {}
 
 void platform_ui_native_screen(SDL_Window *, const char *, void (*)(const char *)) {}
