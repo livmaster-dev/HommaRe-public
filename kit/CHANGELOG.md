@@ -63,6 +63,15 @@
   and a versionCode that grows with it (a release tag's number times 1000
   plus the commits since). Its resources keep their names, which
   tools/check_bundle.py goes by.
+- Vulkan: a render target taller than the back buffer the scale was chosen
+  for is not supersampled past the drawable's height, as on Metal. Heroes V
+  makes a 640x480 device first and the screen's a few frames later: on a
+  3000x1920 tablet the targets were 4x, 12000x7680, and an Adreno 735
+  crashed at the first frame's end. The capped targets are logged.
+- A fault also prints the host's place (pc, library and offset, the
+  address touched); on Android the system's crash reporter then takes over
+  (debuggerd's handler, saved when ours went in), so a tombstone with the
+  native stack goes with the run instead of a plain exit.
 - Logs on Android: the host's stdout and stderr go to a file as well as
   logcat (`<the app's files>/Logs/host-<start>.log`, the newest ten runs;
   past 32 MB a run keeps its start and its last part), written by the

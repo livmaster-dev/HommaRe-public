@@ -493,6 +493,22 @@ class VkRenderer final : public D9Backend {
         }
         if (target && d.kind == HOST_D9_TEX_2D && scale_ != 1.0f) {
             float s = scale_;
+            // A target taller than the back buffer the scale was chosen for is
+            // not supersampled past the drawable's height, as on Metal. Heroes V
+            // makes a 640x480 device first and its real one (the screen's
+            // 3000x1920, say) a few frames later; until follow_drawable caught
+            // up, 4x of that was 12000x7680, hundreds of megabytes a target,
+            // and an Adreno 735 crashed in the frame's end.
+            int dw = 0, dh = 0;
+            if (base_rows_ && d.height > base_rows_ && host_present_drawable(&dw, &dh) && dh > 0) {
+                const float capped = std::max(1.0f, std::floor(8.0f * dh / d.height) / 8.0f);
+                if (capped < s && capped_rows_ != d.height) {
+                    capped_rows_ = d.height;
+                    fprintf(stderr, "d3d9: %ux%u targets at %.2fx, not %.2fx (the drawable's %d rows)\n",
+                            d.width, d.height, capped, s, dh);
+                }
+                s = std::min(s, capped);
+            }
             const uint32_t limit = props_.limits.maxImageDimension2D;
             while (s > 1.0f && (width * s > limit || height * s > limit))
                 s -= 0.25f;
@@ -2853,6 +2869,7 @@ class VkRenderer final : public D9Backend {
 
     bool scale_chosen_ = false;
     uint32_t base_rows_ = 0;
+    uint32_t capped_rows_ = 0; // the last target height the drawable capped (logged once)
     int rescale_frames_ = 0;
     float scale_ = recomp_env("D3D9_SCALE")
                        ? std::max(1.0f, std::min(8.0f, (float)atof(recomp_env("D3D9_SCALE"))))

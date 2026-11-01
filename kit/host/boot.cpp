@@ -458,7 +458,7 @@ void fault_handler(const char *name) {
     }
     sig_write("[host] no run report from a signal handler: printing one is not "
               "signal-safe and could hang instead of exiting\n");
-    os_exit_immediately(same_text(name, "an abort from the runtime") ? 6 : 5);
+    os_fault_exit(same_text(name, "an abort from the runtime") ? 6 : 5);
 }
 
 } // namespace

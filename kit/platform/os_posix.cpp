@@ -15,6 +15,9 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#if !defined(__EMSCRIPTEN__)
+#include <sys/ucontext.h>
+#endif
 #include <spawn.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -1066,19 +1069,101 @@ int os_exe_path(char *buf, size_t cap) {
 }
 
 static OsFaultFn g_fault_fn = nullptr;
-static void fault_trampoline(int sig) {
+static int g_fault_sig = 0;
+// What the signals did before (on Android the system's crash reporter,
+// debuggerd's handler, which bionic installs in every process).
+static struct sigaction g_fault_before[3];
+
+static void fault_write_hex(uint64_t v) {
+    char buf[19] = "0x";
+    for (int i = 0; i < 16; ++i)
+        buf[2 + i] = "0123456789abcdef"[(v >> (60 - 4 * i)) & 0xf];
+    buf[18] = 0;
+    os_write_stderr_raw(buf, 18);
+}
+
+static void fault_write(const char *s) {
+    os_write_stderr_raw(s, strlen(s));
+}
+
+// The host's side of a fault: where in which library the faulting thread
+// was (host code the guest called - the graphics device's - faults with the
+// guest's EIP at the call's return) and the address it touched. dladdr is
+// not on the async-signal-safe list, but only reads the loader's tables; the
+// process is ending either way.
+static void fault_host_place(int sig, siginfo_t *info, void *context) {
+    uint64_t pc = 0;
+#if defined(__APPLE__) && defined(__aarch64__)
+    pc = ((ucontext_t *)context)->uc_mcontext->__ss.__pc;
+#elif defined(__APPLE__) && defined(__x86_64__)
+    pc = ((ucontext_t *)context)->uc_mcontext->__ss.__rip;
+#elif defined(__linux__) && defined(__aarch64__)
+    pc = ((ucontext_t *)context)->uc_mcontext.pc;
+#elif defined(__linux__) && defined(__x86_64__)
+    pc = (uint64_t)((ucontext_t *)context)->uc_mcontext.gregs[REG_RIP];
+#endif
+    (void)context;
+    fault_write("\n[host] host pc ");
+    fault_write_hex(pc);
+    Dl_info where{};
+    if (pc && dladdr((void *)pc, &where) && where.dli_fname) {
+        const char *name = strrchr(where.dli_fname, '/');
+        fault_write(" (");
+        fault_write(name ? name + 1 : where.dli_fname);
+        fault_write("+");
+        fault_write_hex(pc - (uint64_t)where.dli_fbase);
+        if (where.dli_sname) {
+            fault_write(" ");
+            fault_write(where.dli_sname);
+        }
+        fault_write(")");
+    }
+    if (sig == SIGSEGV || sig == SIGBUS) {
+        fault_write(", fault address ");
+        fault_write_hex((uint64_t)(uintptr_t)info->si_addr);
+    }
+}
+
+static void fault_trampoline(int sig, siginfo_t *info, void *context) {
     const char *what = sig == SIGSEGV   ? "SIGSEGV"
                        : sig == SIGBUS  ? "SIGBUS"
                        : sig == SIGABRT ? "an abort from the runtime"
                                         : "a fatal signal";
+    g_fault_sig = sig;
+    fault_host_place(sig, info, context);
     g_fault_fn(what);
 }
 int os_install_fault_handlers(OsFaultFn fn) {
     g_fault_fn = fn;
-    signal(SIGSEGV, fault_trampoline);
-    signal(SIGBUS, fault_trampoline);
-    signal(SIGABRT, fault_trampoline);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = fault_trampoline;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, &g_fault_before[0]);
+    sigaction(SIGBUS, &sa, &g_fault_before[1]);
+    sigaction(SIGABRT, &sa, &g_fault_before[2]);
     return 1;
+}
+
+void os_fault_exit(int code) {
+#ifdef __ANDROID__
+    // The system's own crash report (a tombstone: the host's stack, every
+    // thread, the libraries' build ids), which a player's Send logs carries
+    // (ApplicationExitInfo): the handler the signal had before ours,
+    // debuggerd's, put back (over whatever chained to ours since: the
+    // lazy buffers' page tracking) and taken when the faulting access runs
+    // again on return.
+    (void)code;
+    if (g_fault_sig) {
+        const int i = g_fault_sig == SIGSEGV ? 0 : g_fault_sig == SIGBUS ? 1 : 2;
+        sigaction(g_fault_sig, &g_fault_before[i], nullptr);
+        if (g_fault_sig == SIGABRT)
+            raise(SIGABRT);
+        return;
+    }
+#endif
+    _exit(code);
 }
 
 void os_write_stderr_raw(const char *s, size_t n) {
