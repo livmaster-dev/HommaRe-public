@@ -1556,6 +1556,10 @@ void audio_service_restarted() {
 // One SDL event, translated into both of the input paths the game reads: the
 // DirectInput device state, and the Win32 message queue.
 void handle_event(const SDL_Event &event) {
+    static const bool trace_keys = recomp_env("TRACE_KEYS") != nullptr;
+    if (trace_keys && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP))
+        fprintf(stderr, "[host] key %s scancode %d key %#x\n", event.type == SDL_EVENT_KEY_DOWN ? "down" : "up",
+                (int)event.key.scancode, (unsigned)event.key.key);
     if (platform_ui_handle_lifecycle(event))
         return;
     if (handle_editor_event(event))

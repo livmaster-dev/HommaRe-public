@@ -23,6 +23,8 @@ import org.json.JSONObject
 fun QuestionView(doc: JSONObject) {
     val store = LocalStore.current
     val buttons = doc.buttons()
+    if (buttons.named("cancel") != null)
+        BackAction { store.send("cancel") }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             Modifier.width(440.dp).panel().padding(8.dp),
@@ -65,6 +67,7 @@ fun EscMenuView(doc: JSONObject) {
     val store = LocalStore.current
     val buttons = doc.buttons()
     val items = buttons.filter { it.name != "return_to_game" }
+    buttons.named("return_to_game")?.let { b -> BackAction { store.send("press", mapOf("name" to b.name)) } }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         OrnateColumn(doc.str("title"), 505.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

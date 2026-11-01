@@ -28,8 +28,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,6 +50,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 
 object Theme {
     val panel = Color(0.16f, 0.12f, 0.09f, 0.94f)
@@ -226,9 +235,24 @@ fun BackButton(onClick: () -> Unit) {
     }
 }
 
+/**
+ * What the system Back does while this is composed: the one composed last
+ * (a sheet over its screen) answers it, as the screen's own Back would.
+ */
+@Composable
+fun BackAction(action: () -> Unit) {
+    val store = LocalStore.current
+    val latest = rememberUpdatedState(action)
+    DisposableEffect(store) {
+        store.backs.add(latest)
+        onDispose { store.backs.remove(latest) }
+    }
+}
+
 /** A screen's title row: the Back button and the game's title for it. */
 @Composable
 fun ScreenHeader(title: String, back: () -> Unit) {
+    BackAction(back)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         BackButton(back)
         Label(title, Theme.heading(24).copy(shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 4f)),
@@ -275,6 +299,7 @@ fun SwitchRow(label: String, on: Boolean, size: Int = 16, enabled: Boolean = tru
 /** A sheet over the screen: its title, the round Back, its content; a tap beside it closes it. */
 @Composable
 fun GameSheet(title: String, width: Dp = 520.dp, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    BackAction(close)
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f)).clickable(
             remember { MutableInteractionSource() }, null, onClick = close),
@@ -292,6 +317,21 @@ fun GameSheet(title: String, width: Dp = 520.dp, close: () -> Unit, content: @Co
             content()
         }
     }
+}
+
+/**
+ * A sheet's own window over the whole screen, wherever it was opened from (a
+ * Popup sits by its anchor otherwise): GameSheet centres itself in it. One
+ * with a text field takes focus, for the keyboard.
+ */
+@Composable
+fun SheetPopup(close: () -> Unit, focusable: Boolean = false, content: @Composable () -> Unit) {
+    Popup(WholeWindow, close, PopupProperties(focusable = focusable)) { content() }
+}
+
+private object WholeWindow : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+                                   popupContentSize: IntSize) = IntOffset.Zero
 }
 
 /** A question: its text, Cancel (khaki) and the action (gold). */

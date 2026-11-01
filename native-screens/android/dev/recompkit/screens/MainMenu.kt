@@ -86,6 +86,8 @@ fun MainMenuView(doc: JSONObject) {
             "campaigns", "user_campaigns" -> CampaignsPanel(doc)
             "missions" -> MissionsPanel(doc)
             else -> Box(Modifier.align(Alignment.BottomEnd)) {
+                if (doc.buttons().named("back") != null)
+                    BackAction { store.send("press", mapOf("name" to "back")) }
                 OrnateColumn(doc.str("title"), 285.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (b in doc.buttons())
@@ -145,7 +147,7 @@ fun SetupChip(doc: JSONObject, width: Dp = 330.dp) {
 /** A list of values to choose one of, as a game sheet (the iOS menu's stand-in). */
 @Composable
 fun ChoiceSheet(title: String, values: List<String>, chosen: Int, close: () -> Unit, choose: (Int) -> Unit) {
-    androidx.compose.ui.window.Popup(onDismissRequest = close) {
+    SheetPopup(close) {
         GameSheet(title, 420.dp, close) {
             Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -198,7 +200,7 @@ fun ProfileSheet(list: JSONObject) {
     }
     deleting?.let { i ->
         val who = names.getOrNull(i) ?: ""
-        androidx.compose.ui.window.Popup(onDismissRequest = { deleting = null }) {
+        SheetPopup({ deleting = null }) {
             GameConfirm(String.format(store.tr("Удалить профиль «%s»?", "Delete the profile %s?"), who),
                         store.tr("Сохранённые игры и успехи в кампаниях этого профиля пропадут.",
                                  "Its saved games and campaign progress go with it."),
@@ -310,6 +312,8 @@ fun ProfileNameView(doc: JSONObject) {
     val max = doc.intOrNull("max")
     val valid = validName(text, max)
     val accept = { if (valid) store.send("accept", mapOf("text" to text.trim())) }
+    if (doc.strOrNull("cancel") != null)
+        BackAction { store.send("cancel") }
     Box(Modifier.fillMaxSize().padding(top = 20.dp), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.width(420.dp).panel().padding(4.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                horizontalAlignment = Alignment.CenterHorizontally) {

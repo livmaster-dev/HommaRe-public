@@ -48,6 +48,18 @@
 - The native launcher takes a string's `.android` variant on Android, as its
   `.linux` one elsewhere: the hint for a missing game there is the installer
   one, without the GOG.com download only the Apple launcher has.
+- A game's native screens (`native/native_screens.c`) are drawn on Android
+  too, in Jetpack Compose, when the game's repository has
+  `native-screens/android`: build.py adds the Compose compiler plugin and BOM
+  (compileSdk 37), `platform_ui_native_screen` hands RecompActivity the
+  document and the game's command function, and RecompActivity calls
+  `dev.recompkit.screens.NativeScreens` by name; the screens it has no view
+  for stay the game's (`RECOMP_NATIVE_SCREENS_SKIP`).
+- Back on Android (the gesture, the button, a key) is a native screen's own
+  Back while one is up, else the game's and the launcher's Escape; Escape on
+  a keyboard goes to a native screen too. Android 16 used to put the whole
+  game in the background on Back, and a key Back reached the game as AC_BACK.
+  `RECOMP_TRACE_KEYS` prints the key events the host gets.
 
 ## Guest threads get the stack they ask for
 

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,8 @@ class ScreenStore {
     /** Moves on with every document: a view keyed by it starts over. */
     var serial by mutableStateOf(0)
         private set
+    /** The Back actions composed (BackAction), the last one up answers the system Back. */
+    val backs = mutableListOf<State<() -> Unit>>()
 
     fun load(json: String) {
         val o = try {
@@ -69,6 +72,8 @@ class ScreenStore {
             screen = ""
             return
         }
+        if (System.getProperty("recomp.screens.trace") != null || android.system.Os.getenv("RECOMP_TRACE_NATIVE_SCREENS") != null)
+            android.util.Log.i("recomp", "[screens] doc " + json.take(3000))
         o.optString("lang").takeIf { it.isNotEmpty() }?.let { lang = it }
         if (id != screen)
             serial++
@@ -105,19 +110,40 @@ object Screens {
         "main_menu" to { d -> MainMenuView(d) },
         "profile_name" to { d -> ProfileNameView(d) },
         "lan_name" to { d -> ProfileNameView(d) },
+        "load_game" to { d -> LoadScreenView(d) },
+        "save_game" to { d -> LoadScreenView(d) },
+        "options" to { d -> OptionsView(d) },
+        "hall_of_fame" to { d -> HallOfFameView(d) },
+        "custom_create" to { d -> CreateScreenView(d) },
+        "hotseat_create" to { d -> CreateScreenView(d) },
+        "mp_create" to { d -> CreateScreenView(d) },
+        "custom_players" to { d -> PlayersScreenView(d) },
+        "hotseat_players" to { d -> PlayersScreenView(d) },
+        "mp_players" to { d -> PlayersScreenView(d) },
+        "duel" to { d -> DuelView(d) },
+        "duel3" to { d -> DuelView(d) },
+        "lan_duel" to { d -> DuelView(d) },
+        "lan_duel3" to { d -> DuelView(d) },
+        "lan_lobby" to { d -> LanLobbyView(d) },
+        "form" to { d -> FormView(d) },
+        "table" to { d -> TableView(d) },
     )
 
-    /** Every screen the game can hand over (native/screens_*.c). */
-    private val all = listOf(
-        "question", "esc_menu", "main_menu", "profile_name", "custom_create", "custom_players",
-        "hotseat_create", "hotseat_players", "load_game", "save_game", "hall_of_fame", "options", "duel",
-        "duel3", "lan_name", "lan_lobby", "lan_duel_lobby", "mp_create", "lan_duel_create", "mp_players",
-        "mp_load_players", "ubi_login", "ubi_cdkey", "ubi_channels", "lan_load", "hotseat_load", "lan_save",
-        "hotseat_save",
+    /** Every screen the game can hand over (native/screens_*.c): its id, and the document it sends. */
+    private val documents = mapOf(
+        "question" to "question", "esc_menu" to "esc_menu", "main_menu" to "main_menu",
+        "profile_name" to "profile_name", "custom_create" to "custom_create", "custom_players" to "custom_players",
+        "hotseat_create" to "hotseat_create", "hotseat_players" to "hotseat_players", "load_game" to "load_game",
+        "lan_load" to "load_game", "hotseat_load" to "load_game", "save_game" to "save_game",
+        "lan_save" to "save_game", "hotseat_save" to "save_game", "hall_of_fame" to "hall_of_fame",
+        "options" to "options", "duel" to "duel", "duel3" to "duel3", "lan_name" to "lan_name",
+        "lan_lobby" to "lan_lobby", "lan_duel_lobby" to "lan_lobby", "mp_create" to "mp_create",
+        "lan_duel_create" to "lan_duel", "mp_players" to "mp_players", "mp_load_players" to "mp_players",
+        "ubi_login" to "form", "ubi_cdkey" to "lan_name", "ubi_channels" to "table",
     )
 
-    /** The screens the game draws as its own here: those without a view yet. */
-    fun skipped(): String = all.filter { it !in views }.joinToString(",")
+    /** The screens the game draws as its own here: those whose document has no view yet. */
+    fun skipped(): String = documents.filter { it.value !in views }.keys.joinToString(",")
 }
 
 /** The view for the screen showing now. */
@@ -153,6 +179,7 @@ object NativeScreens {
     private val store = ScreenStore()
     private var view: ComposeView? = null
     private var owner: Owner? = null
+    private var shown = false
 
     @JvmStatic
     fun show(activity: Activity, parent: ViewGroup, state: String) {
@@ -176,6 +203,7 @@ object NativeScreens {
                                                           ViewGroup.LayoutParams.MATCH_PARENT))
             v.alpha = 0f
         }
+        shown = true
         v.bringToFront()
         v.visibility = View.VISIBLE
         v.isClickable = true
@@ -190,6 +218,7 @@ object NativeScreens {
      */
     @JvmStatic
     fun hide() {
+        shown = false
         val v = view ?: return
         v.animate().cancel()
         v.animate().alpha(0f).setDuration(120).withEndAction {
@@ -199,6 +228,24 @@ object NativeScreens {
             }
         }.start()
     }
+
+    /**
+     * The system Back (RecompActivity.onBackKey): while a screen is up it is
+     * its own Back, or that of the sheet over it, and nothing on a screen with
+     * none (the main menu, a question without Cancel). False when no screen is
+     * up: the game's Escape then.
+     */
+    @JvmStatic
+    fun back(): Boolean {
+        if (!up())
+            return false
+        store.backs.lastOrNull()?.value?.invoke()
+        return true
+    }
+
+    /** Whether a screen is up (and takes Back and Escape). */
+    @JvmStatic
+    fun up(): Boolean = shown && store.doc != null
 
     /** The screens the game keeps drawing itself (RECOMP_NATIVE_SCREENS_SKIP). */
     @JvmStatic

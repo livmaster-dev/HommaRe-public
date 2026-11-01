@@ -91,6 +91,12 @@ public class RecompActivity extends SDLActivity {
         }
         super.onCreate(savedInstanceState);
         sActivity = this;
+        // Android 13+ answers Back through the dispatcher (an app targeting
+        // 16 gets neither onBackPressed nor the key, and the system put the
+        // whole game in the background); older ones still call onBackPressed.
+        if (Build.VERSION.SDK_INT >= 33)
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::onBackKey);
         // SDL's hidden text field (SDLDummyEdit), focused while the game takes
         // typing, keeps an EditText's frame: drawn over the game as a thin
         // box across the screen. It goes in without one.
@@ -335,6 +341,61 @@ public class RecompActivity extends SDLActivity {
                 removeCoreAsset(child);
         if (target.exists() && !target.delete())
             throw new java.io.IOException("Cannot remove stale core resource " + target);
+    }
+
+    @Override
+    public void onBackPressed() {
+        onBackKey();
+    }
+
+    /**
+     * Back and Escape, whichever view holds the focus: a key Back reaches the
+     * focused view before the dispatcher, and SDL's surface would hand it to
+     * the game as a key it has no use for (AC_BACK); Escape on a keyboard
+     * goes to a native screen, which has no keys of its own. A mouse's back
+     * button stays SDL's (its right click on some devices).
+     */
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        final int code = event.getKeyCode();
+        final boolean mouse = (event.getSource() & android.view.InputDevice.SOURCE_MOUSE) ==
+                              android.view.InputDevice.SOURCE_MOUSE;
+        if ((code == android.view.KeyEvent.KEYCODE_BACK && !mouse) ||
+            (code == android.view.KeyEvent.KEYCODE_ESCAPE && nativeScreenUp())) {
+            if (event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled())
+                onBackKey();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** Whether a native screen is up (dev.recompkit.screens.NativeScreens.up). */
+    private static boolean nativeScreenUp() {
+        try {
+            return (Boolean) Class.forName("dev.recompkit.screens.NativeScreens").getMethod("up").invoke(null);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * The system Back (the gesture, the button): a native screen's own Back
+     * while one is up (dev.recompkit.screens.NativeScreens.back), else the
+     * game's (and the launcher's) Escape, as on a desktop. Never the system's:
+     * that would put the game in the background mid-play.
+     */
+    private void onBackKey() {
+        try {
+            Class<?> c = Class.forName("dev.recompkit.screens.NativeScreens");
+            if ((Boolean) c.getMethod("back").invoke(null))
+                return;
+        } catch (ClassNotFoundException e) {
+            // No native screens in this app.
+        } catch (Exception e) {
+            android.util.Log.e("recomp", "native screen back", e);
+        }
+        SDLActivity.onNativeKeyDown(android.view.KeyEvent.KEYCODE_ESCAPE);
+        SDLActivity.onNativeKeyUp(android.view.KeyEvent.KEYCODE_ESCAPE);
     }
 
     @Override
@@ -771,9 +832,12 @@ public class RecompActivity extends SDLActivity {
         a.runOnUiThread(() -> {
             try {
                 Class<?> c = Class.forName("dev.recompkit.screens.NativeScreens");
-                if (state == null)
+                if (state == null) {
                     c.getMethod("hide").invoke(null);
-                else
+                    // The screen's view held the focus: the keys go back to the game.
+                    if (mSurface != null)
+                        mSurface.requestFocus();
+                } else
                     c.getMethod("show", android.app.Activity.class, android.view.ViewGroup.class, String.class)
                             .invoke(null, a, mLayout, state);
             } catch (ClassNotFoundException e) {

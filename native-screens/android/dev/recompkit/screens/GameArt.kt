@@ -175,6 +175,17 @@ object GameArt {
         return null
     }
 
+    /** A text file of the game (UTF-16 with its BOM), its markup left out. */
+    fun text(ref: String): String? {
+        val data = file(ref) ?: return null
+        val s = if (data.size >= 2 && ((data[0] == 0xff.toByte() && data[1] == 0xfe.toByte()) ||
+                                       (data[0] == 0xfe.toByte() && data[1] == 0xff.toByte())))
+            String(data, Charsets.UTF_16)
+        else
+            String(data, Charsets.UTF_8)
+        return plain(s)
+    }
+
     /** The game's markup taken out: tags go, line breaks close up. */
     fun plain(s: String): String {
         val out = StringBuilder()
