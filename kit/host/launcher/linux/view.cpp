@@ -1324,6 +1324,11 @@ std::vector<Row> setting_rows(Model &m) {
                         {t("auto"), t("always"), t("never")},
                         p == 2 ? 1 : p == 0 ? 2 : 0,
                         [&m](int i) { m.set_phone_interface(i == 1 ? 2 : i == 2 ? 0 : 1); }});
+        // The game's menus drawn natively (the game's native-screens), from its next start.
+        rows.push_back({t("menus"),
+                        {t("menusNative"), t("menusGame")},
+                        m.native_menus() ? 0 : 1,
+                        [&m](int i) { m.set_native_menus(i == 0); }});
     }
     return rows;
 }

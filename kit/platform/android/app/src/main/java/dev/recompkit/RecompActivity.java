@@ -178,6 +178,15 @@ public class RecompActivity extends SDLActivity {
                 android.system.Os.setenv("RECOMP_INNOEXTRACT", inno.getPath(), false);
             android.system.Os.setenv("RECOMP_ANDROID_DESKTOP", sDesktop ? "1" : "0", true);
             android.system.Os.setenv("RECOMP_ANDROID_PHONE", phoneDevice() ? "1" : "0", true);
+            // The screens the game's native views do not draw yet: the game
+            // keeps drawing those itself (native/native_screens.c).
+            try {
+                Object skip = Class.forName("dev.recompkit.screens.NativeScreens").getMethod("skipped").invoke(null);
+                if (skip instanceof String && !((String) skip).isEmpty())
+                    android.system.Os.setenv("RECOMP_NATIVE_SCREENS_SKIP", (String) skip, false);
+            } catch (ClassNotFoundException e) {
+                // No native screens in this app.
+            }
         } catch (Exception e) {
             android.util.Log.e("recomp", "Cannot set the native environment", e);
         }
@@ -738,6 +747,48 @@ public class RecompActivity extends SDLActivity {
         File f = gogVaultFile();
         if (f != null)
             f.delete();
+    }
+
+    /** The game's command function for the native screen up (platform_ui_native_screen). */
+    private static volatile long sScreenCommand;
+
+    static native void nativeScreenCommand(long fn, String json);
+
+    /**
+     * The game's screens drawn natively (host/sdl/platform_ui_desktop.cpp
+     * platform_ui_native_screen): `state` is the screen's JSON document, or
+     * null to hide them. The views are the game's (native-screens/android in
+     * its repository): dev.recompkit.screens.NativeScreens, show(Activity,
+     * ViewGroup, String) and hide(), found by name, so an app without them
+     * has none.
+     */
+    public static void nativeScreen(String state, long command) {
+        final RecompActivity a = sActivity;
+        if (a == null)
+            return;
+        if (command != 0)
+            sScreenCommand = command;
+        a.runOnUiThread(() -> {
+            try {
+                Class<?> c = Class.forName("dev.recompkit.screens.NativeScreens");
+                if (state == null)
+                    c.getMethod("hide").invoke(null);
+                else
+                    c.getMethod("show", android.app.Activity.class, android.view.ViewGroup.class, String.class)
+                            .invoke(null, a, mLayout, state);
+            } catch (ClassNotFoundException e) {
+                // No native screens in this app.
+            } catch (Exception e) {
+                android.util.Log.e("recomp", "native screen", e);
+            }
+        });
+    }
+
+    /** A native screen's command ({"do": ...}) to the game. */
+    public static void screenCommand(String json) {
+        long fn = sScreenCommand;
+        if (fn != 0)
+            nativeScreenCommand(fn, json);
     }
 
     private static SplitRingView sRing;

@@ -147,6 +147,11 @@ class Model {
     int phone_interface() const {
         return phone_interface_;
     }
+    // host.ui/native_menus: 1 the game's menus drawn natively, 2 the game's own.
+    bool native_menus() const {
+        return native_menus_;
+    }
+    void set_native_menus(bool on);
     void set_battle_cells(bool on);
     void set_phone_interface(int value);
     void set_frame_limit(int value);
@@ -252,7 +257,7 @@ class Model {
     std::string notice_;
     int frame_limit_ = 2, energy_saver_ = 0, idle_frames_ = 0, ui_bounds_ = 0;
     bool gpu_skin_ = true, skip_intro_ = false;
-    bool touch_ = false, battle_cells_ = true;
+    bool touch_ = false, battle_cells_ = true, native_menus_ = false;
     int phone_interface_ = 1;
 
     // launcher.json: the remembered folders and the last game.

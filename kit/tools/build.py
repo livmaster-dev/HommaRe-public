@@ -226,6 +226,23 @@ def android_project(build_root, cfg, *, gen_dir, abis=("arm64-v8a",)):
     # Kotlin script source, put in as it is rather than escaped as a string.
     raw = {"abi_filters": ", ".join(json.dumps(abi) for abi in abis),
            "abi_splits": "true" if len(abis) > 1 else "false"}
+    # The game's native screens for Android (Kotlin, Jetpack Compose), when
+    # its repository has them: native-screens/android, compiled with the app
+    # (host/sdl/platform_ui_desktop.cpp platform_ui_native_screen).
+    screens = Path(cfg["dir"]) / "native-screens/android" if cfg.get("dir") else None
+    if screens is not None and screens.is_dir():
+        raw["compose_plugin"] = '    id("org.jetbrains.kotlin.plugin.compose")'
+        raw["compose"] = "true"
+        raw["screens_src"] = "        kotlin.srcDirs(%s)" % json.dumps(screens.resolve().as_posix())
+        raw["compose_deps"] = "\n".join([
+            '    implementation(platform("androidx.compose:compose-bom:2026.09.00"))',
+            '    implementation("androidx.compose.ui:ui")',
+            '    implementation("androidx.compose.foundation:foundation")',
+            '    implementation("androidx.lifecycle:lifecycle-runtime:2.11.0")',
+            '    implementation("androidx.savedstate:savedstate:1.4.0")',
+        ])
+    else:
+        raw.update({"compose_plugin": "", "compose": "false", "screens_src": "", "compose_deps": ""})
     for original in template.rglob("*.in"):
         source = out / original.relative_to(template)
         text = source.read_text()
@@ -346,7 +363,24 @@ def android_stage(build_root, cfg, *, gen_dirs, game_dir):
     android_stage_core_assets(out, game_dir)
     android_stage_resources(out, cfg, build_root)
     android_stage_innoextract(out, abis, build_root, strip)
+    android_stage_screen_fonts(out, cfg)
     return out
+
+
+def android_stage_screen_fonts(out, cfg):
+    """The fonts the game's native screens fall back on (native-screens/fonts,
+    OFL, with their licences), as assets/native-screens-fonts, when the game
+    has native screens for Android."""
+    dest = out / "app/src/main/assets/native-screens-fonts"
+    shutil.rmtree(dest, ignore_errors=True)
+    game = Path(cfg["dir"]) if cfg.get("dir") else None
+    fonts = game / "native-screens/fonts" if game else None
+    if not game or not (game / "native-screens/android").is_dir() or not fonts.is_dir():
+        return
+    dest.mkdir(parents=True)
+    for f in sorted(fonts.iterdir()):
+        if f.suffix.lower() in (".ttf", ".otf", ".txt"):
+            shutil.copy2(f, dest / f.name)
 
 
 def android_stage_resources(out, cfg, build_root):

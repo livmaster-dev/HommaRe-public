@@ -263,7 +263,46 @@ void platform_ui_split_ring(SDL_Window *, bool visible, double x, double y, doub
 }
 void platform_ui_hand_over_lifecycle() {}
 
-void platform_ui_native_screen(SDL_Window *, const char *, void (*)(const char *)) {}
+void platform_ui_native_screen(SDL_Window *, const char *state, void (*command)(const char *)) {
+#ifdef __ANDROID__
+    // The game's screens drawn natively (native-screens/android in the game's
+    // repository, Jetpack Compose) through RecompActivity.nativeScreen: the
+    // document, or none to hide them. Commands come back through
+    // nativeScreenCommand with the function handed over here, which is this
+    // module's (an expansion's game module, not libmain, runs its game).
+    static bool logged_method = false, logged_call = false;
+    JNIEnv *env = haptics_env();
+    jclass cls = env ? haptics_activity_class(env) : nullptr;
+    if (!cls)
+        return;
+    jmethodID m = env->GetStaticMethodID(cls, "nativeScreen", "(Ljava/lang/String;J)V");
+    if (jni_failed(env, "[screens] GetStaticMethodID(nativeScreen) failed", &logged_method) || !m)
+        return;
+    jstring doc = state ? env->NewStringUTF(state) : nullptr;
+    env->CallStaticVoidMethod(cls, m, doc, jlong(reinterpret_cast<intptr_t>(command)));
+    if (doc)
+        env->DeleteLocalRef(doc);
+    jni_failed(env, "[screens] CallStaticVoidMethod(nativeScreen) failed", &logged_call);
+#else
+    (void)state, (void)command;
+#endif
+}
+
+#ifdef __ANDROID__
+// A native screen's command ({"do": ...}) to the game, through the function
+// platform_ui_native_screen handed over (RecompActivity.screenCommand).
+extern "C" JNIEXPORT void JNICALL Java_dev_recompkit_RecompActivity_nativeScreenCommand(JNIEnv *env, jclass,
+                                                                                        jlong fn, jstring json) {
+    auto command = reinterpret_cast<void (*)(const char *)>(intptr_t(fn));
+    if (!command || !json)
+        return;
+    const char *c = env->GetStringUTFChars(json, nullptr);
+    if (c) {
+        command(c);
+        env->ReleaseStringUTFChars(json, c);
+    }
+}
+#endif
 
 #if defined(__APPLE__)
 namespace {

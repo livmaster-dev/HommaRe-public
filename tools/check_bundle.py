@@ -49,6 +49,10 @@ GAME_SUFFIXES = {".pak", ".h5u", ".h5m", ".h5c", ".h5s", ".xdb", ".dds", ".tga",
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".webp", ".heic", ".icns", ".car"}
 GENERATED_IMAGES = ("AppIcon", "Icon-", "Assets.car")
 ART_NOTES = {"launcher-splash.jpg", "AppIcon.icns"}
+# AndroidX's own pictures in an APK's res/ (androidx.core's notification
+# backgrounds, which the native screens' Compose brings): the library's, not
+# the game's.
+LIBRARY_IMAGES = ("notification_", "notify_panel_")
 # Smaller files are compared with the install by kind only: a few bytes are
 # the same in any two folders of files (an empty line, "1").
 MIN_MATCH = 64
@@ -200,7 +204,9 @@ def main():
         if "!" not in rel and data[:4] == b"PK\x03\x04":
             problems.append("%s: a zip (a mod or a pak is one)" % rel)
         if suffix in IMAGE_SUFFIXES and "!" not in rel:
-            if name in ART_NOTES or name.startswith(GENERATED_IMAGES):
+            if apk and parts[0] == "res" and name.startswith(LIBRARY_IMAGES):
+                pass
+            elif name in ART_NOTES or name.startswith(GENERATED_IMAGES):
                 if name in ART_NOTES:
                     notes.append("%s: the repository's artwork (%d bytes)" % (rel, len(data)))
             elif hashlib.sha256(data).hexdigest() not in repo_images:

@@ -1,10 +1,11 @@
 plugins {
     id("com.android.application")
+@compose_plugin@
 }
 
 android {
     namespace = "@bundle_id@"
-    compileSdk = 36
+    compileSdk = 37
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
@@ -35,12 +36,17 @@ android {
 
     buildFeatures {
         resValues = true
+        compose = @compose@
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
     packaging {
+        // kotlinx-coroutines' debug agent's file, for a debugger only.
+        resources {
+            excludes += "DebugProbesKt.bin"
+        }
         jniLibs {
             // tools/build.py stripped the libraries already (the translated
             // games are far too big to strip twice), and the system unpacks
@@ -56,6 +62,11 @@ android {
     sourceSets.named("main") {
         // Use the SDL version fetched by the native build; no copied Java sources.
         java.srcDirs("src/main/java", "@sdl_java_dir@")
+@screens_src@
         jniLibs.srcDirs("src/main/jniLibs")
     }
+}
+
+dependencies {
+@compose_deps@
 }

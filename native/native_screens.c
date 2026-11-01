@@ -77,8 +77,9 @@ static int screens_on(void) {
         int64_t chosen = 0;
         if (v && *v)
             on = *v == '1';
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-        else /* only iOS has the native views (platform_ui_ios.mm) */
+#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+        else /* iOS (SwiftUI, platform_ui_ios.mm) and Android (Compose,
+                platform_ui_desktop.cpp) have the native views */
             on = mods_settings_file_get("host.ui/native_menus", &chosen) && chosen == 1;
 #else
         else
