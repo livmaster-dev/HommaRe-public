@@ -69,10 +69,23 @@ struct Session {
         SDL_GetWindowSize(window, w, h);
         SDL_GetWindowSizeInPixels(window, pw, ph);
     }
-    float density() const {
+    // Pixels per unit of the window's own coordinates, which events come in.
+    float coords() const {
         int w, h, pw, ph;
         sizes(&w, &h, &pw, &ph);
         return w > 0 ? float(pw) / float(w) : 1;
+    }
+    // Pixels per point the launcher is drawn at. Android gives the window's
+    // size in pixels, one a point, so the display's density stands in for
+    // the points it has not got: without it a phone's launcher is laid out
+    // as on a monitor of that many points, its words a few pixels high.
+    float density() const {
+#ifdef __ANDROID__
+        const float scale = SDL_GetWindowDisplayScale(window);
+        return coords() * (scale >= 1 ? scale : 1);
+#else
+        return coords();
+#endif
     }
 
     void draw() {
@@ -100,7 +113,7 @@ struct Session {
         }
         presenter.resize(pw, ph);
         canvas.resize(pw, ph, presenter.format == gpu::Format::BGRA8);
-        view->draw(canvas, w > 0 ? float(pw) / float(w) : 1);
+        view->draw(canvas, density());
         presenter.show(canvas);
         dirty = false;
     }
@@ -165,7 +178,7 @@ struct Session {
     }
 
     void event(const SDL_Event &e) {
-        const float d = density();
+        const float d = coords();
         switch (e.type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -223,7 +236,7 @@ struct Session {
             } else if (e.type == SDL_EVENT_FINGER_MOTION) {
                 // Past a few points of travel the finger scrolls the page
                 // and the press it began with no longer clicks.
-                const float step = 40.0f * d; // a wheel line (View::wheel)
+                const float step = 40.0f * density(); // a wheel line (View::wheel)
                 if (!scrolled && std::abs(y - finger_start) > step / 2)
                     scrolled = true;
                 while (scrolled && std::abs(y - finger_y) >= step) {

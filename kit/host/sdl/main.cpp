@@ -2426,6 +2426,12 @@ void apply_window_mode() {
     int request = host_display_take_window();
     if (request >= 0)
         g_wanted_window_mode = request;
+#ifdef __ANDROID__
+    // A phone or tablet has no window but the screen: a windowed mode the
+    // game asks for would only bring the system's bars back over it.
+    if (platform_ui_touch_device())
+        g_wanted_window_mode = 2;
+#endif
     if (!g_window || g_fullscreen_transition)
         return;
     if (window_fullscreen()) {
@@ -2979,7 +2985,7 @@ static void apply_game_root(const std::string &exe, const std::string &chosen_ro
     }
 }
 
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
 // game.toml [ios] cfg_seeds: a config file the install lacks, copied from the
 // one it is made from, so that its cfg_defaults below have a file to go in.
 static void apply_cfg_seeds(const std::string &root) {
@@ -3016,6 +3022,8 @@ static void apply_cfg_seeds(const std::string &root) {
 // game.toml [ios] cfg_defaults: a touch device's own starting settings, set in
 // the game's config files ("setvar key = value") of the imported copy before
 // the game reads them. Only those lines change, and only when they differ.
+// An Android phone or tablet takes them too, so the game draws at the
+// screen's size there as well; a Chromebook's window keeps the game's own.
 static void apply_cfg_defaults(const std::string &exe) {
     const char *root_env = recomp_env("GAME_ROOT");
     std::string root = root_env && *root_env ? root_env : exe.substr(0, exe.find_last_of('/'));
@@ -3538,6 +3546,9 @@ int main(int argc, char **argv) {
     apply_game_root(exe, chosen_root);
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     apply_cfg_defaults(exe);
+#elif defined(__ANDROID__)
+    if (platform_ui_touch_device())
+        apply_cfg_defaults(exe);
 #endif
     {
         // game.toml [texts]: the game's own words changed where they name

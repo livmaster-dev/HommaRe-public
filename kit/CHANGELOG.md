@@ -19,6 +19,12 @@
 - `RECOMP_VULKAN_BC=0` decodes DXT on the CPU and `RECOMP_VULKAN_VFETCH=0`
   skins on the CPU on any device, as on GPUs without them; the DXT decode
   keeps the upload's row pitch.
+- A phone or tablet plays on the whole screen: the system's bars hidden (and
+  hidden again on every return), the window kept fullscreen whatever display
+  mode the game asks for, the game drawn at the screen's size from its first
+  start (`[ios] cfg_defaults` apply there too) and held in landscape on a large
+  screen (`appCategory` game, which Android 16 still locks). The launcher is
+  drawn at the display's density.
 - The native launcher takes a string's `.android` variant on Android, as its
   `.linux` one elsewhere: the hint for a missing game there is the installer
   one, without the GOG.com download only the Apple launcher has.

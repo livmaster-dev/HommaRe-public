@@ -14,6 +14,10 @@ import android.os.VibratorManager;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
 import java.io.File;
@@ -284,6 +288,42 @@ public class RecompActivity extends SDLActivity {
                 removeCoreAsset(child);
         if (target.exists() && !target.delete())
             throw new java.io.IOException("Cannot remove stale core resource " + target);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus)
+            hideSystemBars();
+    }
+
+    /**
+     * A phone or tablet plays on the whole screen: the status and navigation
+     * bars hidden, a swipe from an edge shows them for a moment. SDL's
+     * fullscreen style asks with the old system UI flags, which an app drawn
+     * edge to edge (Android 15 and later) no longer hides the bars with; the
+     * bars come back when the app loses focus, so this runs on every return.
+     * A desktop-class device keeps its window and its bars.
+     */
+    private void hideSystemBars() {
+        if (sDesktop)
+            return;
+        Window window = getWindow();
+        if (window == null)
+            return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.systemBars());
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
     }
 
     @Override
