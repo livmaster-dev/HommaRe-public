@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -222,9 +223,12 @@ def android_project(build_root, cfg, *, gen_dir, abis=("arm64-v8a",)):
             if stale.name not in abis:
                 shutil.rmtree(stale)
     values = {key: cfg["game"][key] for key in ("app_name", "bundle_id", "id")}
+    version_name, version_code = android_version(cfg)
+    values["version_name"] = version_name
     values["sdl_java_dir"] = (Path(gen_dir).resolve() / "_deps/sdl3-src/android-project/app/src/main/java").as_posix()
     # Kotlin script source, put in as it is rather than escaped as a string.
-    raw = {"abi_filters": ", ".join(json.dumps(abi) for abi in abis),
+    raw = {"version_code": str(version_code),
+           "abi_filters": ", ".join(json.dumps(abi) for abi in abis),
            "abi_splits": "true" if len(abis) > 1 else "false"}
     # The game's native screens for Android (Kotlin, Jetpack Compose), when
     # its repository has them: native-screens/android, compiled with the app
@@ -257,6 +261,28 @@ def android_project(build_root, cfg, *, gen_dir, abis=("arm64-v8a",)):
         source.with_suffix("").write_text(text)
         source.unlink()
     return out
+
+
+def android_version(cfg):
+    """The APK's versionName and versionCode: the repository's git describe, as
+    the hosts' version string is (kit/CMakeLists.txt POP_RECOMP_VERSION), and a
+    number that grows with it: a release tag's number (v0.1-playable-421) times
+    1000 plus the commits since it, else the commit count, else 1."""
+    where = cfg.get("dir") or ROOT
+    def git(*args):
+        try:
+            return subprocess.run(["git", "-C", str(where)] + list(args), capture_output=True, text=True,
+                                  check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return ""
+    name = git("describe", "--tags", "--always", "--dirty") or "unknown"
+    m = re.search(r"-(\d+)(?:-(\d+)-g[0-9a-f]+)?(?:-dirty)?$", name)
+    if m and not re.fullmatch(r"[0-9a-f]+(?:-dirty)?", name):
+        code = int(m.group(1)) * 1000 + int(m.group(2) or 0)
+    else:
+        count = git("rev-list", "--count", "HEAD")
+        code = int(count) if count.isdigit() else 1
+    return name.removeprefix("v"), code
 
 
 def android_strip_tool():
@@ -467,17 +493,29 @@ def android_stage_innoextract(out, abis, build_root, strip=None):
         notice.unlink(missing_ok=True)
 
 
-def android_gradle(out):
-    """Assemble the staged project's debug APKs: the universal one (returned)
-    and, with several ABIs, one per ABI beside it (app-<abi>-debug.apk)."""
+def android_gradle(out, release=False):
+    """Assemble the staged project's debug APKs (or, `release`, its release
+    ones, signed with RECOMP_ANDROID_KEYSTORE's key when it is set): the
+    universal one (returned) and, with several ABIs, one per ABI beside it
+    (app-<abi>-debug.apk)."""
     wrapper = "gradlew.bat" if platform.system() == "Windows" else "./gradlew"
-    subprocess.run([wrapper, "assembleDebug"], cwd=out, check=True)
-    folder = Path(out) / "app/build/outputs/apk/debug"
-    apk = folder / "app-universal-debug.apk"
-    if not apk.is_file():
-        apk = folder / "app-debug.apk"
-    if not apk.is_file():
-        raise FileNotFoundError("No APK after assembleDebug in %s" % folder)
+    kind = "release" if release else "debug"
+    task = "assembleRelease" if release else "assembleDebug"
+    if release and not os.environ.get("RECOMP_ANDROID_KEYSTORE"):
+        print("warning: no RECOMP_ANDROID_KEYSTORE: the release APK is left unsigned", file=sys.stderr)
+    # A release build shortens its resources' paths (res/wN.9.png):
+    # tools/check_bundle.py tells AndroidX's pictures from a game's by name,
+    # so they keep theirs (deprecated in AGP 9, still honoured in 9.1).
+    extra = ["-Pandroid.enableResourceOptimizations=false"] if release else []
+    subprocess.run([wrapper, task] + extra, cwd=out, check=True)
+    folder = Path(out) / "app/build/outputs/apk" / kind
+    apk = None
+    for name in ("app-universal-%s.apk", "app-%s.apk", "app-universal-%s-unsigned.apk", "app-%s-unsigned.apk"):
+        if (folder / (name % kind)).is_file():
+            apk = folder / (name % kind)
+            break
+    if apk is None:
+        raise FileNotFoundError("No APK after %s in %s" % (task, folder))
     for built in sorted(folder.glob("*.apk")):
         print("Packaged %s (%d MB)" % (built, built.stat().st_size >> 20), flush=True)
     return apk

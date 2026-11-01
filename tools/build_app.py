@@ -111,7 +111,7 @@ def build_android(args):
     spec = importlib.util.spec_from_file_location("kit_build", ROOT / "kit/tools/build.py")
     kit_build = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(kit_build)
-    universal = kit_build.android_gradle(project)
+    universal = kit_build.android_gradle(project, release=args.android_release)
     code = 0
     for apk in sorted(universal.parent.glob("*.apk")):
         check = [sys.executable, str(ROOT / "tools/check_bundle.py"), str(apk)]
@@ -135,6 +135,9 @@ def main():
                    help="iOS: build without a team and pack build/<app>-iOS.ipa for sideloading")
     p.add_argument("--abi", action="append", choices=("x86_64", "arm64-v8a"),
                    help="Android: an ABI the APK carries, repeatable (default both)")
+    p.add_argument("--android-release", action="store_true",
+                   help="Android: release APKs, signed with the key RECOMP_ANDROID_KEYSTORE names "
+                        "(see kit/platform/android/app/build.gradle.kts.in), in .../apk/release")
     p.add_argument("--arch", choices=("arm64", "aarch64"),
                    help="Linux: cross-compile the app for 64-bit ARM (kit/tools/build.py --arch); it is "
                         "left in build/linux-arm64/package/HommaRe")
@@ -142,6 +145,8 @@ def main():
     args = p.parse_args()
     if args.unsigned and args.target != "ios":
         p.error("--unsigned is for --target ios")
+    if args.android_release and args.target != "android":
+        p.error("--android-release is for --target android")
     if args.abi and args.target != "android":
         p.error("--abi is for --target android")
     if (args.arch or args.sysroot) and (args.target != "app" or host_platform.system() != "Linux"):

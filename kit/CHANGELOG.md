@@ -55,6 +55,14 @@
   document and the game's command function, and RecompActivity calls
   `dev.recompkit.screens.NativeScreens` by name; the screens it has no view
   for stay the game's (`RECOMP_NATIVE_SCREENS_SKIP`).
+- Release APKs: `tools/build_app.py --target android --android-release`
+  assembles the release variant (nothing shrunk), signed with the key
+  `RECOMP_ANDROID_KEYSTORE` names (`RECOMP_ANDROID_KEYSTORE_PASSWORD`,
+  `RECOMP_ANDROID_KEY_ALIAS`, `RECOMP_ANDROID_KEY_PASSWORD`), unsigned
+  without one. Every APK carries the build's git describe as its versionName
+  and a versionCode that grows with it (a release tag's number times 1000
+  plus the commits since). Its resources keep their names, which
+  tools/check_bundle.py goes by.
 - Back on Android (the gesture, the button, a key) is a native screen's own
   Back while one is up, else the game's and the launcher's Escape; Escape on
   a keyboard goes to a native screen too. Android 16 used to put the whole

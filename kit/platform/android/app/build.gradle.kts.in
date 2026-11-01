@@ -12,8 +12,10 @@ android {
         applicationId = "@bundle_id@"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // The build's git describe and a number that grows with it
+        // (tools/build.py android_version).
+        versionCode = @version_code@
+        versionName = "@version_name@"
         // The ABIs tools/build.py built (--abi): x86_64 for Intel Chromebooks
         // and the emulator, arm64-v8a for phones, tablets and ARM Chromebooks.
         ndk {
@@ -31,6 +33,32 @@ android {
             reset()
             include(@abi_filters@)
             isUniversalApk = true
+        }
+    }
+
+    // A release APK (tools/build_app.py --android-release) is signed with the
+    // key RECOMP_ANDROID_KEYSTORE names (its password in
+    // RECOMP_ANDROID_KEYSTORE_PASSWORD, the key RECOMP_ANDROID_KEY_ALIAS,
+    // its own password RECOMP_ANDROID_KEY_PASSWORD or the store's); without
+    // one Gradle leaves it unsigned. Nothing is shrunk: the native screens and
+    // the JNI glue are found by name.
+    val releaseStore = System.getenv("RECOMP_ANDROID_KEYSTORE").orEmpty()
+    signingConfigs {
+        if (releaseStore.isNotEmpty()) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = System.getenv("RECOMP_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RECOMP_ANDROID_KEY_ALIAS") ?: "release"
+                keyPassword = System.getenv("RECOMP_ANDROID_KEY_PASSWORD") ?: storePassword
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            if (releaseStore.isNotEmpty())
+                signingConfig = signingConfigs.getByName("release")
         }
     }
 
