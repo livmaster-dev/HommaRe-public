@@ -102,7 +102,8 @@ static bool build_swapchain(VulkanDevice &d, VulkanDevice::Chain &c, int width, 
     sci.clipped = VK_TRUE;
     sci.oldSwapchain = c.swapchain;
     VkSwapchainKHR fresh;
-    if (const VkResult r = vkCreateSwapchainKHR(d.device_, &sci, nullptr, &fresh); r != VK_SUCCESS) {
+    if (const VkResult r = vkCreateSwapchainKHR(d.device_, &sci, nullptr, &fresh);
+        r != VK_SUCCESS) {
         c.surface_lost = r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
         return false;
     }
@@ -159,7 +160,8 @@ static bool rebuild_surface(VulkanDevice &d, VulkanDevice::Chain &c) {
         vkDestroySurfaceKHR(d.instance_, c.surface, nullptr);
     c.surface = VK_NULL_HANDLE;
     c.surface_lost = true; // until a swapchain stands on a new surface
-    if (!SDL_Vulkan_CreateSurface(static_cast<SDL_Window *>(c.window), d.instance_, nullptr, &c.surface)) {
+    if (!SDL_Vulkan_CreateSurface(static_cast<SDL_Window *>(c.window), d.instance_, nullptr,
+                                  &c.surface)) {
         c.surface = VK_NULL_HANDLE;
         return false;
     }
@@ -168,7 +170,8 @@ static bool rebuild_surface(VulkanDevice &d, VulkanDevice::Chain &c) {
         return false;
     }
     c.surface_lost = false;
-    fprintf(stderr, "gpu/vulkan: the window's surface came back: swapchain %dx%d\n", c.width, c.height);
+    fprintf(stderr, "gpu/vulkan: the window's surface came back: swapchain %dx%d\n", c.width,
+            c.height);
     return true;
 }
 

@@ -90,8 +90,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::create() {
     for (const char *s :
          {"VK_KHR_surface", "VK_EXT_metal_surface", "VK_KHR_win32_surface", "VK_KHR_xlib_surface",
           "VK_KHR_xcb_surface", "VK_KHR_wayland_surface", "VK_KHR_android_surface",
-          "VK_EXT_headless_surface",
-          "VK_KHR_get_physical_device_properties2",
+          "VK_EXT_headless_surface", "VK_KHR_get_physical_device_properties2",
           // What VK_EXT_swapchain_maintenance1 needs (release_drawable).
           "VK_KHR_get_surface_capabilities2", "VK_EXT_surface_maintenance1"})
         if (has_inst(s))
