@@ -61,8 +61,12 @@ void hof_point_to_screen3(X86 *c);
 #define FN_00e43ae0 hof_point_to_screen3
 void hof_x_to_screen(X86 *c);
 #define FN_00e43b30 hof_x_to_screen
+void hof_y_to_screen(X86 *c);
+#define FN_00e43b60 hof_y_to_screen
 void hof_x_from_screen(X86 *c);
 #define FN_00e43b90 hof_x_from_screen
+void hof_y_from_screen(X86 *c);
+#define FN_00e43bc0 hof_y_from_screen
 void hof_point_from_screen(X86 *c);
 #define FN_00e43bf0 hof_point_from_screen
 void hof_point_from_screen_i(X86 *c);
