@@ -34,6 +34,8 @@ const char *const kEnergySaver = "host.display/energy_saver";
 const char *const kIdleFrames = "host.display/idle_frames";
 const char *const kUiBounds = "homm5.wide/ui_bounds";
 const char *const kGpuSkin = "homm5.perf/gpu_skin";
+const char *const kBattleCells = "host.touch/battle_cells";
+const char *const kPhoneInterface = "host.ui/phone_interface";
 
 // The startup videos (video/intro.xml, and intro_a1.xml for the expansions)
 // are lists the game plays in turn. An empty list in the profile, which
@@ -197,6 +199,16 @@ Model::Model(Config config, const std::string &modules, const std::string &known
     ui_bounds_ = setting(kUiBounds, 0);
     gpu_skin_ = setting(kGpuSkin, 0) != 2;
     skip_intro_ = intro_skipped();
+#ifdef __ANDROID__
+    // A phone or tablet, as the host decides it (platform_ui_touch_device):
+    // RECOMP_DEVICE_FORM, else what RecompActivity found.
+    if (const std::string form = env("RECOMP_DEVICE_FORM"); !form.empty())
+        touch_ = form != "desktop";
+    else
+        touch_ = env("RECOMP_ANDROID_DESKTOP") != "1";
+#endif
+    battle_cells_ = setting(kBattleCells, 1) != 0;
+    phone_interface_ = setting(kPhoneInterface, 1);
     // RECOMP_LAUNCHER_PICK=<game id>: an unattended run's choice.
     const std::string picked = env("RECOMP_LAUNCHER_PICK");
     const std::string last = picked.empty() ? last_game_ : picked;
@@ -519,6 +531,16 @@ void Model::set_ui_bounds(int value) {
 void Model::set_gpu_skin(bool on) {
     if (store(kGpuSkin, on ? 1 : 2))
         gpu_skin_ = on;
+}
+
+void Model::set_battle_cells(bool on) {
+    if (store(kBattleCells, on ? 1 : 0))
+        battle_cells_ = on;
+}
+
+void Model::set_phone_interface(int value) {
+    if (store(kPhoneInterface, value))
+        phone_interface_ = value;
 }
 
 void Model::set_skip_intro(bool on) {

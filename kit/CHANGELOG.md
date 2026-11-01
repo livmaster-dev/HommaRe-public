@@ -34,6 +34,17 @@
   HTTPS, the sign-in's Keystore-encrypted store and the page are
   RecompActivity's. The native launcher's installs and downloads hold the
   app's foreground service, so they go on with the screen off.
+- The phone interface on Android: a phone-class device (one of its screens
+  narrower than 600 points, a foldable's closed one too: RecompActivity
+  hands it over as RECOMP_ANDROID_PHONE) plays in the phone form when its
+  window is narrow, as an iPhone does, with PhoneUI among the touch form's
+  interface mods and host.ui/phone_interface as on iOS. The host's phone
+  thresholds, the picture's size in points and the cutout margin count
+  Android's window pixels as points by the display's density. Phones keep
+  to landscape unless game.toml lets the game play upright ([ios] portrait).
+- The native launcher's Settings: on a phone or tablet, touch-friendly battle
+  and the phone interface; in the flat look (no game's textures yet, or a
+  narrow window) a settings page of its own, with the language.
 - The native launcher takes a string's `.android` variant on Android, as its
   `.linux` one elsewhere: the hint for a missing game there is the installer
   one, without the GOG.com download only the Apple launcher has.

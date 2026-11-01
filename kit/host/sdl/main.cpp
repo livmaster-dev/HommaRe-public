@@ -2162,6 +2162,18 @@ controls::Screen controls_screen() {
     return s;
 }
 
+// Points per unit of the window's size (and of the safe area SDL gives): 1
+// where SDL gives the window in points, as on the Mac and iOS; Android gives
+// it in pixels, a point being the display's density.
+double window_unit_points() {
+#ifdef __ANDROID__
+    const float s = g_window ? SDL_GetWindowDisplayScale(g_window) : 1.0f;
+    return s >= 1 ? 1.0 / s : 1.0;
+#else
+    return 1.0;
+#endif
+}
+
 // The window's form: phone-sized on a phone when its shorter side is under
 // 600 points (the on-screen controls' tablet threshold, controls/
 // layout_store.cpp form_for), else a tablet's, as a foldable iPhone's opened
@@ -2170,14 +2182,15 @@ void note_phone_form() {
     int w = 0, h = 0;
     if (g_window)
         SDL_GetWindowSize(g_window, &w, &h);
-    const bool phone = platform_ui_phone() && w > 0 && h > 0 && std::min(w, h) < 600;
+    const double unit = window_unit_points();
+    const bool phone = platform_ui_phone() && w > 0 && h > 0 && std::min(w, h) * unit < 600;
     if (phone != g_phone_form.load()) {
         g_phone_form.store(phone);
         g_display_generation.fetch_add(1);
         fprintf(stderr, "[host] window %dx%d pt: %s form\n", w, h, phone ? "phone" : "tablet");
     }
     const PointRect game = game_rect_points();
-    const PicturePoints p = {float(std::max(game.w, game.h)), float(std::min(game.w, game.h))};
+    const PicturePoints p = {float(std::max(game.w, game.h) * unit), float(std::min(game.w, game.h) * unit)};
     const PicturePoints old = g_picture_points.load();
     if (p.w != old.w || p.h != old.h) {
         g_picture_points.store(p);
@@ -2218,7 +2231,7 @@ void publish_safe_insets() {
                     fprintf(stderr, "[host] system safe area of the picture: %.0f,%.0f,%.0f,%.0f pt of %dx%d\n",
                             l, t, r, b, w, h);
                 }
-                (side < 0 ? r : l) = far;
+                (side < 0 ? r : l) = far / window_unit_points();
                 // A camera in a corner (a foldable's closed screen) hides a
                 // corner of the picture, not a band down its side: that side
                 // keeps the corner's margin only.

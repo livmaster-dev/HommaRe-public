@@ -7,6 +7,7 @@
 
 #if defined(__APPLE__)
 #include "../../runtime/layout.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <stdio.h>
@@ -15,7 +16,9 @@
 
 #ifdef __ANDROID__
 #include "../audio.h"
+#include "../../mods/settings_file.h"
 #include "../present.h"
+#include "game_config.h"
 #include <android/log.h>
 #include <jni.h>
 #include <stdio.h>
@@ -183,7 +186,9 @@ SDL_Window *platform_ui_create_window(const char *title, int window_w, int windo
     const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     const float smallest_side_pt =
         (float)(bounds.w < bounds.h ? bounds.w : bounds.h) / (scale > 0 ? scale : 1.0f);
-    SDL_SetHint(SDL_HINT_ORIENTATIONS, smallest_side_pt < 600
+    // A phone turns to portrait only where the game plays in it too
+    // (game.toml [ios] portrait, as an iPhone keeps to it).
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, smallest_side_pt < 600 && RECOMP_IOS_PORTRAIT
                                            ? "LandscapeLeft LandscapeRight Portrait"
                                            : "LandscapeLeft LandscapeRight");
     if (window_mode)
@@ -280,8 +285,37 @@ void platform_ui_seed_profile(const std::string &profile_dir) {
 void platform_ui_seed_profile(const std::string &) {}
 #endif
 
+#ifdef __ANDROID__
+namespace {
+// A phone-class device (RecompActivity.phoneDevice: one of its screens is
+// narrower than 600 points, a foldable's closed one too), handed over as
+// RECOMP_ANDROID_PHONE before SDL_main.
+bool android_phone_device() {
+    const char *v = getenv("RECOMP_ANDROID_PHONE");
+    return v && strcmp(v, "1") == 0;
+}
+} // namespace
+#endif
+
 bool platform_ui_phone_interface() {
+#ifdef __ANDROID__
+    // host.ui/phone_interface, as on iOS: 0 off, 1 by the device (a
+    // phone's, a foldable's both screens), 2 always (a tablet too).
+    if (!platform_ui_touch_device())
+        return false;
+    int64_t on = 1;
+    mods_settings_file_get("host.ui/phone_interface", &on);
+    const bool phone = on == 2 || (on != 0 && android_phone_device());
+    static int told = -1;
+    if (told != int(phone)) {
+        told = int(phone);
+        fprintf(stderr, "[host] phone interface %s (a phone-class device: %s, setting %d)\n",
+                phone ? "on" : "off", android_phone_device() ? "yes" : "no", int(on));
+    }
+    return phone;
+#else
     return false;
+#endif
 }
 
 bool platform_ui_keypad_wanted() {
@@ -301,15 +335,47 @@ bool platform_ui_touch_device() {
 }
 
 bool platform_ui_phone() {
+#ifdef __ANDROID__
+    // A phone-class device, as an iPhone is one: the window's size then says
+    // which form it plays in (host/sdl/main.cpp note_phone_form), as on a
+    // foldable iPhone.
+    return platform_ui_touch_device() && android_phone_device();
+#else
     return false;
+#endif
 }
 
 int platform_ui_cutout_side() {
+#ifdef __ANDROID__
+    // The side the system keeps clear the most of (its camera cutout): -1
+    // left, 1 right, 0 neither.
+    int n = 0;
+    SDL_Window **windows = SDL_GetWindows(&n);
+    SDL_Window *w = windows && n > 0 ? windows[0] : nullptr;
+    SDL_free(windows);
+    int ww = 0, wh = 0;
+    SDL_Rect safe{};
+    if (!w || !SDL_GetWindowSafeArea(w, &safe) || !SDL_GetWindowSize(w, &ww, &wh) || ww <= wh)
+        return 0;
+    const int left = safe.x, right = ww - safe.x - safe.w;
+    return left > right + 4 ? -1 : right > left + 4 ? 1 : 0;
+#else
     return 0;
+#endif
 }
 
-bool platform_ui_cutout_in_corner(int, int) {
+bool platform_ui_cutout_in_corner(int w_pt, int h_pt) {
+#ifdef __ANDROID__
+    // By the screen's shape, as iOS guesses without its occluded regions: a
+    // long phone's camera sits in the middle of a side, a shorter screen's
+    // (a foldable's) in a corner.
+    const int lo = std::min(w_pt, h_pt), hi = std::max(w_pt, h_pt);
+    return lo > 0 && hi < 1.8 * lo;
+#else
+    (void)w_pt;
+    (void)h_pt;
     return false;
+#endif
 }
 
 bool platform_ui_pointer_capture_supported() {

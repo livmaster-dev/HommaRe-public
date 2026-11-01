@@ -1133,6 +1133,14 @@ void flat_wide(Ui &u) {
         u.say(40, ry, label, small);
         u.hit(40, ry, u.width(label, small), u.line(small), "refresh", [&m] { m.refresh(); });
     }
+    {
+        const Style link{Face::Sans, 12, u.hovered("flatsettings") ? theme::dim : theme::faint};
+        const std::string label = t("settings");
+        const float lw = u.width(label, link), lx = 30 + rail - lw;
+        u.say(lx, ry, label, link);
+        View &v = u.v;
+        u.hit(lx, ry, lw, u.line(link), "flatsettings", [&v] { v.settings_ = true; });
+    }
     const Entry *e = m.selected();
     if (!e)
         return;
@@ -1165,7 +1173,15 @@ void flat_narrow(Ui &u) {
     v.scroll_ = std::clamp(v.scroll_, 0.0f, v.scroll_max_);
     u.c.set_clip(u.sp.r(0, 0, W, H - bar));
     float y = 12 - v.scroll_;
-    y += wordmark(u, 22, y, W - 44, true) + 20;
+    {
+        // Settings, at the wordmark's right.
+        const Style link{Face::Sans, 13, u.hovered("flatsettings") ? theme::dim : theme::faint};
+        const std::string label = t("settings");
+        const float lw = u.width(label, link), lx = W - 22 - lw;
+        u.say(lx, y + 4, label, link);
+        u.hit(lx, y, lw, u.line(link) + 8, "flatsettings", [&v] { v.settings_ = true; });
+    }
+    y += wordmark(u, 22, y, W - 44 - 90, true) + 20;
     if (e) {
         hero_card(u, *e, 18, y, W - 36, card_h);
         // Which of the games the card shows; a tap picks one.
@@ -1272,8 +1288,9 @@ struct Row {
 std::vector<Row> setting_rows(Model &m) {
     // The game's pacing and look (mods/settings_file.h), read when it starts.
     // Metal's HUD, MetalFX's render quality and the Mac trackpad's camera are
-    // Apple's own and are left out here.
-    return {
+    // Apple's own and are left out here; a phone or tablet gets its own rows
+    // after these, as the SwiftUI launcher has them on iOS.
+    std::vector<Row> rows = {
         {t("frameLimit"),
          {t("frameLimitGame"), "40", "60", "120"},
          m.frame_limit(),
@@ -1295,6 +1312,20 @@ std::vector<Row> setting_rows(Model &m) {
          m.skip_intro() ? 1 : 0,
          [&m](int i) { m.set_skip_intro(i == 1); }},
     };
+    if (m.touch()) {
+        rows.push_back({t("battleCells"),
+                        {t("off"), t("on")},
+                        m.battle_cells() ? 1 : 0,
+                        [&m](int i) { m.set_battle_cells(i == 1); }});
+        // host.ui/phone_interface 0 never, 1 by the device, 2 always; shown
+        // as auto, always, never.
+        const int p = m.phone_interface();
+        rows.push_back({t("phoneInterface"),
+                        {t("auto"), t("always"), t("never")},
+                        p == 2 ? 1 : p == 0 ? 2 : 0,
+                        [&m](int i) { m.set_phone_interface(i == 1 ? 2 : i == 2 ? 0 : 1); }});
+    }
+    return rows;
 }
 
 std::string language_name() {
@@ -1453,6 +1484,78 @@ float skin_settings(Ui &u, float H, bool draw) {
         u.v.cancel_action_ = done;
     }
     return natural;
+}
+
+// The settings page in the flat look (no game's textures yet, or a narrow
+// window): the language, then the same rows as the parchment page, as
+// choices in a row. Laid out in a box 640 points wide; its natural height
+// for `draw` false.
+float flat_settings(Ui &u, float H, bool draw) {
+    Model &m = u.m;
+    View &v = u.v;
+    const float W = 640, x = 30, w = W - 60;
+    if (draw) {
+        const Rect r = u.sp.r(0, 0, W, H);
+        u.c.shadow(r, int(30 * u.sp.s), rgbf(0, 0, 0, 0.6f));
+        u.c.rounded(r, int(16 * u.sp.s), alpha(theme::ink, 0.97f));
+        u.c.rounded(r, int(16 * u.sp.s), theme::stroke, 1);
+        u.hit(0, 0, W, H, "settingspanel", nullptr);
+    }
+    float y = 28;
+    const Style title{Face::SerifBold, 24, theme::text};
+    if (draw)
+        u.say(x, y, t("settings"), title);
+    y += u.line(title) + 16;
+    const Style label{Face::Sans, 13, theme::dim};
+    // A row: its name over its choices, the chosen one ringed in gold.
+    auto row = [&](const std::string &name, const std::vector<std::string> &choices, int chosen,
+                   const std::string &key, const std::function<void(int)> &choose) {
+        if (draw)
+            u.say(x, y, name, label);
+        y += u.line(label) + 8;
+        std::vector<float> widths;
+        for (const std::string &c : choices)
+            widths.push_back(ghost_width(u, c) + 8);
+        const auto places = flow(widths, w, 8);
+        int rows = 1;
+        for (size_t i = 0; i < choices.size(); ++i) {
+            rows = std::max(rows, places[i].row + 1);
+            if (!draw)
+                continue;
+            const float bx = x + places[i].x, by = y + float(places[i].row) * 42;
+            const int idx = int(i);
+            ghost_button(u, bx, by, widths[i] - 8, choices[i], key + ":" + std::to_string(i),
+                         [choose, idx] { choose(idx); });
+            if (idx == chosen)
+                u.c.rounded(u.sp.r(bx, by, widths[i] - 8, 34), int(17 * u.sp.s), theme::gold, 2);
+        }
+        y += float(rows) * 42 + 10;
+    };
+    {
+        std::vector<std::string> names = {t("languageSystem")};
+        std::vector<std::string> codes = {""};
+        int chosen = 0;
+        for (const Language &l : languages()) {
+            if (l.code == chosen_language())
+                chosen = int(codes.size());
+            names.push_back(l.name);
+            codes.push_back(l.code);
+        }
+        row(t("languageLabel"), names, chosen, "lang", [&m, codes](int i) { m.set_language(codes[size_t(i)]); });
+    }
+    for (const Row &r : setting_rows(m))
+        row(r.title, r.choices, r.chosen, "set:" + r.title, r.choose);
+    row(t("gpuSkin"), {t("on"), t("off")}, m.gpu_skin() ? 0 : 1, "set:gpuskin",
+        [&m](int i) { m.set_gpu_skin(i == 0); });
+    y += 6;
+    const float bw = std::max(110.0f, ghost_width(u, t("done")));
+    if (draw) {
+        auto done = [&v] { v.settings_ = false, v.menu_ = false; };
+        ghost_button(u, W - 30 - bw, y, bw, t("done"), "done", done);
+        v.default_action_ = done;
+        v.cancel_action_ = done;
+    }
+    return y + 34 + 28;
 }
 
 // The languages' menu under the language's name.
@@ -1768,6 +1871,13 @@ void View::draw(Canvas &canvas, float density) {
         Ui mu = modal(620, natural);
         window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
         gog_panel(mu, natural, true);
+    } else if (settings_ && !u.skin) {
+        canvas.fill({0, 0, canvas.width(), canvas.height()}, rgbf(0, 0, 0, 0.55f));
+        Ui probe = modal(640, 2000);
+        const float natural = flat_settings(probe, 2000, false);
+        Ui mu = modal(640, natural);
+        window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
+        flat_settings(mu, natural, true);
     } else if (settings_ && u.skin) {
         canvas.fill({0, 0, canvas.width(), canvas.height()}, rgbf(0.063f, 0.031f, 0.012f, 0.62f));
         // Its height from a pass that only measures.

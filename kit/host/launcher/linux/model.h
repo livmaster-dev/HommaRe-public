@@ -135,6 +135,20 @@ class Model {
     bool skip_intro() const {
         return skip_intro_;
     }
+    // A phone or tablet (Android's touch form): its own settings are offered.
+    bool touch() const {
+        return touch_;
+    }
+    // host.touch/battle_cells: tap an enemy, then the cell to strike from.
+    bool battle_cells() const {
+        return battle_cells_;
+    }
+    // host.ui/phone_interface: 0 never, 1 by the device, 2 always.
+    int phone_interface() const {
+        return phone_interface_;
+    }
+    void set_battle_cells(bool on);
+    void set_phone_interface(int value);
     void set_frame_limit(int value);
     void set_energy_saver(int value);
     void set_idle_frames(int value);
@@ -238,6 +252,8 @@ class Model {
     std::string notice_;
     int frame_limit_ = 2, energy_saver_ = 0, idle_frames_ = 0, ui_bounds_ = 0;
     bool gpu_skin_ = true, skip_intro_ = false;
+    bool touch_ = false, battle_cells_ = true;
+    int phone_interface_ = 1;
 
     // launcher.json: the remembered folders and the last game.
     std::vector<std::string> roots_;

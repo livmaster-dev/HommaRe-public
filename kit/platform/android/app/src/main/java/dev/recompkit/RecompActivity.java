@@ -126,6 +126,26 @@ public class RecompActivity extends SDLActivity {
         return keyboard && mouse;
     }
 
+    /**
+     * A phone-class device: one of its screens is narrower than 600dp (a
+     * foldable's outer one too, or a hinge), where the host offers the phone
+     * interface as an iPhone has it (platform_ui_phone_interface).
+     */
+    private boolean phoneDevice() {
+        if (getPackageManager().hasSystemFeature("android.hardware.sensor.hinge_angle"))
+            return true;
+        android.hardware.display.DisplayManager dm =
+                (android.hardware.display.DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        if (dm != null)
+            for (android.view.Display d : dm.getDisplays()) {
+                android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+                d.getRealMetrics(m);
+                if (m.density > 0 && Math.min(m.widthPixels, m.heightPixels) / m.density < 600)
+                    return true;
+            }
+        return getResources().getConfiguration().smallestScreenWidthDp < 600;
+    }
+
     /** Asked by the host (host/sdl/platform_ui_desktop.cpp) once, at start. */
     public static boolean isDesktopForm() {
         return sDesktop;
@@ -143,6 +163,7 @@ public class RecompActivity extends SDLActivity {
             if (inno.isFile())
                 android.system.Os.setenv("RECOMP_INNOEXTRACT", inno.getPath(), false);
             android.system.Os.setenv("RECOMP_ANDROID_DESKTOP", sDesktop ? "1" : "0", true);
+            android.system.Os.setenv("RECOMP_ANDROID_PHONE", phoneDevice() ? "1" : "0", true);
         } catch (Exception e) {
             android.util.Log.e("recomp", "Cannot set the native environment", e);
         }
