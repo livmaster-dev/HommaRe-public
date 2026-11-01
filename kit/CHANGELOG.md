@@ -68,6 +68,13 @@
   makes a 640x480 device first and the screen's a few frames later: on a
   3000x1920 tablet the targets were 4x, 12000x7680, and an Adreno 735
   crashed at the first frame's end. The capped targets are logged.
+- Vulkan: a driver that crashes compiling a pipeline (an Adreno 735's
+  shader compiler, libllvm-qgl, on the first real frame) leaves the
+  pipeline's two shaders in `<logs>/gpu-pipeline-crash.txt`, written from
+  the fault handler (`os_set_fault_note`); when that pipeline fetched its
+  own vertices, the next runs turn the vertex fetch off on that device and
+  the GPU skinning draws on the CPU. `RECOMP_VULKAN_CRASH_PIPELINE=N` faults
+  on the Nth such pipeline, to see both on a driver that does not crash.
 - A fault also prints the host's place (pc, library and offset, the
   address touched); on Android the system's crash reporter then takes over
   (debuggerd's handler, saved when ours went in), so a tombstone with the

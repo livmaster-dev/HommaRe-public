@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
 #include <cstring>
 #include <ctime>
 #include <deque>
@@ -38,11 +39,80 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 bool log_once(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 namespace {
+
+// ---- a driver that crashes compiling a pipeline ---------------------------
+// Some drivers' shader compilers fault on a pipeline instead of failing it
+// (an Adreno 735's libllvm-qgl, on its first real frame). The fault handler
+// (os_set_fault_note) then writes what was being compiled to
+// <logs>/gpu-pipeline-crash.txt, which the player's Send logs carries; the
+// next run reads it, and a crash on a pipeline that fetched its own vertices
+// turns the vertex fetch off on that device for good (the GPU skinning goes
+// back to the CPU), the note staying there to say why.
+volatile sig_atomic_t g_compiling = 0;
+const char *volatile g_pipeline_vs = "";
+const char *volatile g_pipeline_fs = "";
+volatile bool g_pipeline_vfetch = false;
+char g_crash_note_path[1024] = "";
+
+void crash_note_path() {
+    if (g_crash_note_path[0])
+        return;
+    const char *log = getenv("RECOMP_HOST_LOG_FILE");
+    if (!log || !*log)
+        return;
+    std::string dir = log;
+    dir = dir.substr(0, dir.find_last_of('/'));
+    snprintf(g_crash_note_path, sizeof g_crash_note_path, "%s/gpu-pipeline-crash.txt", dir.c_str());
+}
+
+void note_write(int fd, const char *s) {
+    size_t n = 0;
+    while (s[n])
+        ++n;
+    while (n) {
+        const int64_t w = os_fd_write(fd, s, n);
+        if (w <= 0)
+            return;
+        s += w;
+        n -= (size_t)w;
+    }
+}
+
+// Async-signal-safe: open, write, close (os_fd_*) on strings made before the fault.
+void note_pipeline_crash() {
+    if (!g_compiling || !g_crash_note_path[0])
+        return;
+    const int fd = os_fd_open(g_crash_note_path, OS_O_WRONLY | OS_O_CREAT | OS_O_TRUNC);
+    if (fd < 0)
+        return;
+    note_write(fd, g_pipeline_vfetch ? "vertex fetch: yes\n" : "vertex fetch: no\n");
+    note_write(fd, "---- vertex shader\n");
+    note_write(fd, g_pipeline_vs);
+    note_write(fd, "\n---- pixel shader\n");
+    note_write(fd, g_pipeline_fs);
+    note_write(fd, "\n");
+    os_fd_close(fd);
+}
+
+bool driver_crashed_on_vfetch() {
+    crash_note_path();
+    if (!g_crash_note_path[0])
+        return false;
+    FILE *f = fopen(g_crash_note_path, "r");
+    if (!f)
+        return false;
+    char line[64] = "";
+    const bool yes = fgets(line, sizeof line, f) && strncmp(line, "vertex fetch: yes", 17) == 0;
+    fclose(f);
+    return yes;
+}
+
 
 using namespace d9gpu;
 using gpu::VulkanDevice;
@@ -414,6 +484,13 @@ class VkRenderer final : public D9Backend {
             bc_ = false;
         if (const char *v = recomp_env("VULKAN_VFETCH"); v && v[0] == '0')
             vfetch_ = false;
+        if (vfetch_ && driver_crashed_on_vfetch()) {
+            vfetch_ = false;
+            fprintf(stderr, "d3d9 vulkan: the vertex fetch is off on this device: a run crashed the "
+                            "driver's compiler on a pipeline that used it (%s)\n",
+                    g_crash_note_path);
+        }
+        os_set_fault_note(note_pipeline_crash);
         fprintf(stderr,
                 "d3d9 vulkan: %s; BC textures %s; vertex fetch %s (%u storage buffers a vertex shader, "
                 "vertex stores %s)\n",
@@ -2094,6 +2171,11 @@ class VkRenderer final : public D9Backend {
                 ci.pCode = spirv.data();
                 if (vkCreateShaderModule(vk_, &ci, nullptr, &m) != VK_SUCCESS)
                     m = VK_NULL_HANDLE;
+                if (m) {
+                    module_source_[m] = src;
+                    if (vf)
+                        vfetch_modules_.insert(m);
+                }
             }
         } else {
             char key_text[64];
@@ -2327,7 +2409,22 @@ class VkRenderer final : public D9Backend {
         gp.pDynamicState = &dy;
         gp.layout = layout_;
         VkPipeline pso = VK_NULL_HANDLE;
-        if (vkCreateGraphicsPipelines(vk_, cache_, 1, &gp, nullptr, &pso) != VK_SUCCESS) {
+        // What the driver is compiling, for a fault inside it (note_pipeline_crash).
+        auto vsrc = module_source_.find(p.vmod), fsrc = module_source_.find(p.fmod);
+        g_pipeline_vs = vsrc != module_source_.end() ? vsrc->second.c_str() : "";
+        g_pipeline_fs = fsrc != module_source_.end() ? fsrc->second.c_str() : "";
+        g_pipeline_vfetch = vfetch_modules_.count(p.vmod) != 0;
+        g_compiling = 1;
+        // RECOMP_VULKAN_CRASH_PIPELINE=N: a fault while the Nth pipeline that
+        // fetches its own vertices compiles, to see the note and the fallback
+        // on a driver that does not crash.
+        static const int crash_at = recomp_env("VULKAN_CRASH_PIPELINE") ? atoi(recomp_env("VULKAN_CRASH_PIPELINE")) : 0;
+        static int vfetch_pipelines = 0;
+        if (crash_at > 0 && g_pipeline_vfetch && ++vfetch_pipelines == crash_at)
+            *(volatile int *)nullptr = 0;
+        const VkResult made = vkCreateGraphicsPipelines(vk_, cache_, 1, &gp, nullptr, &pso);
+        g_compiling = 0;
+        if (made != VK_SUCCESS) {
             fprintf(stderr, "d3d9 vulkan: pipeline failed\n");
             pso = VK_NULL_HANDLE;
         }
@@ -2869,7 +2966,11 @@ class VkRenderer final : public D9Backend {
 
     bool scale_chosen_ = false;
     uint32_t base_rows_ = 0;
-    uint32_t capped_rows_ = 0; // the last target height the drawable capped (logged once)
+    uint32_t capped_rows_ = 0;
+    // Each shader module's GLSL, and those that fetch their own vertices:
+    // what a driver that crashes compiling a pipeline was given.
+    std::unordered_map<VkShaderModule, std::string> module_source_;
+    std::unordered_set<VkShaderModule> vfetch_modules_; // the last target height the drawable capped (logged once)
     int rescale_frames_ = 0;
     float scale_ = recomp_env("D3D9_SCALE")
                        ? std::max(1.0f, std::min(8.0f, (float)atof(recomp_env("D3D9_SCALE"))))
@@ -2904,6 +3005,7 @@ class VkRenderer final : public D9Backend {
     uint64_t probe_frame_ =
         recomp_env("D3D9_PROBE") ? strtoull(recomp_env("D3D9_PROBE"), nullptr, 10) : 0;
 };
+
 
 } // namespace
 

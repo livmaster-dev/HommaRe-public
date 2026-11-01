@@ -1069,6 +1069,7 @@ int os_exe_path(char *buf, size_t cap) {
 }
 
 static OsFaultFn g_fault_fn = nullptr;
+static void (*volatile g_fault_note)(void) = nullptr;
 static int g_fault_sig = 0;
 // What the signals did before (on Android the system's crash reporter,
 // debuggerd's handler, which bionic installs in every process).
@@ -1130,6 +1131,8 @@ static void fault_trampoline(int sig, siginfo_t *info, void *context) {
                        : sig == SIGABRT ? "an abort from the runtime"
                                         : "a fatal signal";
     g_fault_sig = sig;
+    if (g_fault_note)
+        g_fault_note();
     fault_host_place(sig, info, context);
     g_fault_fn(what);
 }
@@ -1144,6 +1147,10 @@ int os_install_fault_handlers(OsFaultFn fn) {
     sigaction(SIGBUS, &sa, &g_fault_before[1]);
     sigaction(SIGABRT, &sa, &g_fault_before[2]);
     return 1;
+}
+
+void os_set_fault_note(void (*note)(void)) {
+    g_fault_note = note;
 }
 
 void os_fault_exit(int code) {

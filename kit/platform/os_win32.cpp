@@ -573,6 +573,7 @@ int os_exe_path(char *buf, size_t cap) {
 // executable's base (so a linker map resolves it), the top of the stack as
 // candidate return addresses, and the registered callback for the guest EIP.
 static OsFaultFn g_fault_fn;
+static void (*volatile g_fault_note)(void) = nullptr;
 static LONG WINAPI fault_filter(EXCEPTION_POINTERS *info) {
     char line[256];
     const EXCEPTION_RECORD *rec = info->ExceptionRecord;
@@ -595,12 +596,17 @@ static LONG WINAPI fault_filter(EXCEPTION_POINTERS *info) {
             os_write_stderr_raw(line, (size_t)n);
         }
     }
+    if (g_fault_note)
+        g_fault_note();
     if (g_fault_fn)
         g_fault_fn(rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ? "access violation"
                                                                     : "exception");
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+void os_set_fault_note(void (*note)(void)) {
+    g_fault_note = note;
+}
 int os_install_fault_handlers(OsFaultFn fn) {
     g_fault_fn = fn;
     SetUnhandledExceptionFilter(fault_filter);

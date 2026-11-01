@@ -148,6 +148,11 @@ void os_write_stderr_raw(const char *s, size_t n);
 // Android the signal's default action instead (the system's crash report),
 // which returns to let the fault happen again.
 void os_fault_exit(int code);
+// A note host code leaves when a fault comes while it is somewhere it knows
+// (the Vulkan renderer, a pipeline in the driver's compiler): called from
+// the handler before the report, so it may use only async-signal-safe calls
+// (os_fd_*). One at a time; null to remove it.
+void os_set_fault_note(void (*note)(void));
 void os_exit_immediately(int code);
 
 // ---------------------------------------------------------------------------
