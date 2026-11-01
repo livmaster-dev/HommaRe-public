@@ -36,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.drawscope.inset
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -131,13 +133,25 @@ private fun DrawScope.rounded(color: Color, radius: Dp, stroke: Float = 0f) {
  */
 fun Modifier.panel(): Modifier = framed(Kit.sheet, Kit.sheetFill, PaddingValues(22.dp, 21.dp, 19.dp, 20.dp))
 
-/** A framed box: the frame, its fill under the open middle, the content `inset` in. */
+/**
+ * A framed box: the frame, its fill under the open middle, the content `inset`
+ * in. As FramedBackground on iOS: the fill reaches a little under the frame's
+ * inner edge, and the slate (the game's is see-through) lies over a dark base,
+ * so neither the scene shows between them nor light text is lost on a bright one.
+ */
 fun Modifier.framed(frame: NineSpec, fill: NineSpec, inset: PaddingValues): Modifier =
     this
+        .drawBehind {
+            val k = frame.dpPerPx
+            fun edge(i: Int) = ((frame.insets[i] * k - 2f).coerceAtLeast(0f)).dp.toPx()
+            inset(edge(0), edge(1), edge(2), edge(3)) {
+                drawRect(Theme.panel.copy(alpha = Theme.panel.alpha * 0.7f))
+                val img = if (Kit.ready) GameArt.cached(fill.key) else null
+                if (img != null) nine(img, fill) else drawRect(Theme.panel)
+            }
+        }
         .nine(frame) { rounded(Theme.goldDim, Theme.radius, 1.dp.toPx()) }
         .padding(inset)
-        .nine(fill) { rounded(Theme.panel, 4.dp) }
-        .background(Theme.panel.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
 
 /** A button's press state and its click. */
 @Composable
