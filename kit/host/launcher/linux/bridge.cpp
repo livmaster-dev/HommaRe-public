@@ -61,6 +61,9 @@ struct Session {
     double play_at = 0, cancel_at = 0, cancel_after = 0, dump_every = 5, next_dump = 0;
     // Frames are drawn whether or not anything changed until then.
     double redraw_until = 0;
+    // Android: the foreground service is on, and when it was last told.
+    bool service_on = false;
+    double service_at = 0;
     int dumps = 0;
     std::string install;
 
@@ -293,6 +296,19 @@ struct Session {
             return;
         dirty |= model->drain();
         const double now = seconds();
+#ifdef __ANDROID__
+        // An install or a download keeps the app running with the screen
+        // off (RecompActivity's foreground service), its notification
+        // updated at most twice a second.
+        if (const auto &p = model->importing(); p || service_on) {
+            if (!p || !service_on || now - service_at >= 0.5) {
+                ::launcher::android_import_activity(bool(p), p ? p->bytes_done : 0,
+                                                    p ? p->bytes_total : 0, p ? p->current : "");
+                service_on = bool(p);
+                service_at = now;
+            }
+        }
+#endif
         if (redraw_until > 0) {
             dirty = true;
             if (now >= redraw_until)

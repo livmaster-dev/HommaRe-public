@@ -25,6 +25,15 @@
   start (`[ios] cfg_defaults` apply there too) and held in landscape on a large
   screen (`appCategory` game, which Android 16 still locks). The launcher is
   drawn at the display's density.
+- Install from GOG.com on Android, as the SwiftUI launcher does: the player
+  signs in on GOG's own page (a web view), the account's games are
+  downloaded from GOG Galaxy's CDN in the language picked, each chunk checked
+  by GOG's MD5 and each file by the manifest's SHA-256, and an interrupted
+  download resumes (its .recomp-install.json is the SwiftUI launcher's
+  format). The core is the native launcher's (`host/launcher/linux/gog.*`);
+  HTTPS, the sign-in's Keystore-encrypted store and the page are
+  RecompActivity's. The native launcher's installs and downloads hold the
+  app's foreground service, so they go on with the screen off.
 - The native launcher takes a string's `.android` variant on Android, as its
   `.linux` one elsewhere: the hint for a missing game there is the installer
   one, without the GOG.com download only the Apple launcher has.

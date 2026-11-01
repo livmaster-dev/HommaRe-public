@@ -55,6 +55,10 @@
                 <data android:scheme="content" android:mimeType="application/zip" />
             </intent-filter>
         </activity>
+        <!-- GOG.com's sign-in page, for installing from the player's library. -->
+        <activity android:name="dev.recompkit.GogSignInActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:exported="false" />
         <service android:name="dev.recompkit.ImportService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />

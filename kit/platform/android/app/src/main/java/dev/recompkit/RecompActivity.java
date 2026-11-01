@@ -49,6 +49,9 @@ public class RecompActivity extends SDLActivity {
     /** A picker answered: `uris` is empty when the player cancelled. */
     static native void nativePicked(int request, String[] uris, String[] names);
 
+    /** GOG.com's sign-in page answered (GogSignInActivity): "" when closed without signing in. */
+    static native void nativeGogCode(String code);
+
     /**
      * libmain.so, after the shared libSDL3.so when the APK carries one: a
      * multi-game build (RECOMP_GAME_MODULES) shares one SDL between the app
@@ -586,6 +589,131 @@ public class RecompActivity extends SDLActivity {
                 vibrator.vibrate(VibrationEffect.createOneShot(60000, amplitude));
             else
                 vibrator.vibrate(VibrationEffect.createOneShot(60000, VibrationEffect.DEFAULT_AMPLITUDE));
+        });
+    }
+
+    // GOG.com (host/launcher/linux/gog.cpp): the launcher's HTTPS, its safe
+    // place for the sign-in, and GOG's own sign-in page.
+
+    /**
+     * A GET of `url` with `headers` (name, value, name, value...), called
+     * from the launcher's worker threads: the answer's status as four bytes
+     * (big-endian, 0 when there was none) then its body, or the reason there
+     * was none.
+     */
+    public static byte[] gogHttp(String url, String[] headers) {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(30000);
+            c.setReadTimeout(60000);
+            c.setInstanceFollowRedirects(true);
+            c.setUseCaches(false);
+            for (int i = 0; headers != null && i + 1 < headers.length; i += 2)
+                c.setRequestProperty(headers[i], headers[i + 1]);
+            int status = c.getResponseCode();
+            InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            out.write(new byte[] {(byte) (status >>> 24), (byte) (status >>> 16), (byte) (status >>> 8), (byte) status});
+            if (in != null) {
+                byte[] buf = new byte[65536];
+                for (int n; (n = in.read(buf)) > 0;)
+                    out.write(buf, 0, n);
+                in.close();
+            }
+            return out.toByteArray();
+        } catch (Exception e) {
+            byte[] why = String.valueOf(e.getMessage() != null ? e.getMessage() : e.toString())
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] out = new byte[4 + why.length];
+            System.arraycopy(why, 0, out, 4, why.length);
+            return out;
+        } finally {
+            if (c != null)
+                c.disconnect();
+        }
+    }
+
+    private static final String GOG_KEY = "recomp.gog";
+
+    private static File gogVaultFile() {
+        RecompActivity a = sActivity;
+        return a == null ? null : new File(a.getNoBackupFilesDir(), "gog-sign-in.bin");
+    }
+
+    /** The Keystore's AES key for the sign-in, made once; it never leaves the device's keystore. */
+    private static javax.crypto.SecretKey gogKey() throws Exception {
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(GOG_KEY))
+            return ((java.security.KeyStore.SecretKeyEntry) ks.getEntry(GOG_KEY, null)).getSecretKey();
+        javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        g.init(new android.security.keystore.KeyGenParameterSpec.Builder(GOG_KEY,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT
+                        | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return g.generateKey();
+    }
+
+    /** Keeps the sign-in's tokens (a JSON object) encrypted in the app's no-backup folder. */
+    public static boolean gogVaultSave(String json) {
+        try {
+            File f = gogVaultFile();
+            if (f == null)
+                return false;
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, gogKey());
+            byte[] iv = c.getIV();
+            byte[] sealed = c.doFinal(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                out.write(iv.length);
+                out.write(iv);
+                out.write(sealed);
+            }
+            return true;
+        } catch (Exception e) {
+            android.util.Log.e("recomp", "GOG sign-in cannot be kept", e);
+            return false;
+        }
+    }
+
+    public static String gogVaultLoad() {
+        try {
+            File f = gogVaultFile();
+            if (f == null || !f.isFile())
+                return "";
+            byte[] all = java.nio.file.Files.readAllBytes(f.toPath());
+            int n = all[0] & 0xff;
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(javax.crypto.Cipher.DECRYPT_MODE, gogKey(),
+                    new javax.crypto.spec.GCMParameterSpec(128, Arrays.copyOfRange(all, 1, 1 + n)));
+            byte[] plain = c.doFinal(all, 1 + n, all.length - 1 - n);
+            return new String(plain, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            android.util.Log.e("recomp", "GOG sign-in cannot be read", e);
+            return "";
+        }
+    }
+
+    public static void gogVaultErase() {
+        File f = gogVaultFile();
+        if (f != null)
+            f.delete();
+    }
+
+    /** Shows GOG's sign-in page; the code comes back through nativeGogCode. */
+    public static void gogSignIn(String url) {
+        final RecompActivity a = sActivity;
+        if (a == null)
+            return;
+        a.runOnUiThread(() -> {
+            Intent i = new Intent(a, GogSignInActivity.class);
+            i.putExtra(GogSignInActivity.EXTRA_URL, url);
+            a.startActivity(i);
         });
     }
 }

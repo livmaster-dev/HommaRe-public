@@ -5,6 +5,7 @@
 #include "../../../platform/os.h"
 #include "../../controls/json.h"
 #include "game_config.h"
+#include "gog.h"
 #include "l10n.h"
 #ifdef __ANDROID__
 #include "android_files.h"
@@ -208,9 +209,18 @@ Model::Model(Config config, const std::string &modules, const std::string &known
         selected_id_ = with([&](const GameSpec &g) { return g.module == this_module_; });
     if (selected_id_.empty() && !config_.games.empty())
         selected_id_ = config_.games.front().id;
+    gogcom::platform_init();
+    if (gogcom::available()) {
+        gog_account_ = gogcom::account();
+        std::shared_ptr<Shared> shared = shared_;
+        gogcom::on_code = [shared](const std::string &code) {
+            post(shared, [code](Model &m) { m.gog_signed_in(code); });
+        };
+    }
 }
 
 Model::~Model() {
+    gogcom::on_code = nullptr;
     cancel_->store(true);
     gog::stop_running();
     for (Worker &w : workers_)
@@ -687,6 +697,14 @@ void Model::resume_install() {
     const Entry *e = selected();
     if (!e || !e->interrupted())
         return;
+    // A download from GOG.com downloads on, the same build in the same language.
+    if (InstallMarker marker; !e->root.empty() && InstallMarker::read(e->root, &marker) && marker.gog &&
+                              gog_available())
+        for (const InstallerSpec &i : config_.installers)
+            if (i.id == marker.installer) {
+                download_from_gog(i, marker.gog);
+                return;
+            }
     if (exists(e->state.setup))
         install(e->state.setup);
     else
@@ -911,6 +929,202 @@ bool Model::can_reveal() {
 #else
     return true;
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// GOG.com
+
+bool Model::gog_available() const {
+    return gogcom::available();
+}
+
+std::vector<std::string> Model::gog_languages() const {
+    std::vector<std::string> out;
+    for (const Language &l : languages()) {
+        bool all = !config_.installers.empty();
+        for (const InstallerSpec &i : config_.installers) {
+            bool has = false;
+            for (const std::string &m : i.manifests)
+                has = has || ends_with(m, ("-" + l.code + ".json").c_str());
+            all = all && has;
+        }
+        if (all)
+            out.push_back(l.code);
+    }
+    return out;
+}
+
+void Model::show_gog() {
+    if (importing_ || !gog_available())
+        return;
+    const std::vector<std::string> offered = gog_languages();
+    auto has = [&](const std::string &c) {
+        return std::find(offered.begin(), offered.end(), c) != offered.end();
+    };
+    if (!has(gog_language_))
+        gog_language_ = has(language()) ? language() : has("en") ? "en" : offered.empty() ? "en" : offered.front();
+    gog_error_.clear();
+    gog_shown_ = true;
+    refresh_gog_library();
+    refresh_gog_sizes();
+}
+
+void Model::set_gog_language(const std::string &code) {
+    if (code == gog_language_)
+        return;
+    gog_language_ = code;
+    refresh_gog_sizes();
+}
+
+int64_t Model::gog_size(const std::string &installer) const {
+    auto it = gog_sizes_.find(installer + ":" + gog_language_);
+    return it == gog_sizes_.end() ? 0 : it->second;
+}
+
+void Model::gog_sign_in() {
+    if (gog_busy_ || !gogcom::start_sign_in)
+        return;
+    gog_busy_ = true;
+    gog_error_.clear();
+    gogcom::start_sign_in();
+}
+
+// GOG's sign-in page came back with `code` ("" when the player closed it).
+void Model::gog_signed_in(const std::string &code) {
+    if (code.empty()) {
+        gog_busy_ = false;
+        return;
+    }
+    gog_busy_ = true;
+    run_worker([code](const std::shared_ptr<Shared> &shared) {
+        std::string name;
+        gogcom::Failure f;
+        const bool ok = gogcom::sign_in(code, &name, &f);
+        post(shared, [ok, name, f](Model &m) {
+            m.gog_busy_ = false;
+            if (!ok) {
+                m.gog_error_ = t("gogSignInFailed", {{"reason", f.message}});
+                return;
+            }
+            m.gog_account_ = name;
+            m.refresh_gog_library();
+        });
+    });
+}
+
+void Model::gog_sign_out() {
+    gogcom::sign_out();
+    gog_account_.reset();
+    gog_owned_.reset();
+}
+
+// Which of the installers' products the signed-in account owns.
+void Model::refresh_gog_library() {
+    if (!gog_account_ || gog_busy_)
+        return;
+    gog_busy_ = true;
+    run_worker([](const std::shared_ptr<Shared> &shared) {
+        std::set<std::string> ids;
+        gogcom::Failure f;
+        const bool ok = gogcom::owned(&ids, &f);
+        post(shared, [ok, ids, f](Model &m) {
+            m.gog_busy_ = false;
+            if (ok) {
+                m.gog_owned_ = ids;
+            } else if (f.signed_out) {
+                m.gog_account_.reset();
+                m.gog_owned_.reset();
+                m.gog_error_ = f.message;
+            } else {
+                m.gog_error_ = f.message;
+            }
+        });
+    });
+}
+
+// The sizes of the downloads in the chosen language (GOG's public build data).
+void Model::refresh_gog_sizes() {
+    const std::string language = gog_language_;
+    for (const InstallerSpec &installer : config_.installers) {
+        const std::string key = installer.id + ":" + language;
+        if (gog_sizes_.count(key))
+            continue;
+        run_worker([installer, language, key](const std::shared_ptr<Shared> &shared) {
+            int64_t bytes = 0;
+            gogcom::Failure f;
+            if (gogcom::estimate(installer, language, &bytes, &f))
+                post(shared, [key, bytes](Model &m) { m.gog_sizes_[key] = bytes; });
+        });
+    }
+}
+
+void Model::download_from_gog(const InstallerSpec &installer,
+                              const std::optional<InstallMarker::Gog> &source) {
+    const std::string base = import_base();
+    if (importing_ || base.empty())
+        return;
+    const std::string language = source ? source->language : gog_language_;
+    const std::string build = source ? source->build : "";
+    const std::string title = installer.title.text().empty() ? installer.folder : installer.title.text();
+    gog_shown_ = false;
+    Progress p;
+    p.name = title;
+    p.current = "GOG.com";
+    p.phase = Progress::Checking;
+    importing_ = p;
+    cancel_ = std::make_shared<std::atomic<bool>>(false);
+    const Config config = config_;
+    const std::string manifest_dir = manifest_dir_;
+    std::shared_ptr<std::atomic<bool>> cancel = cancel_;
+    run_worker([=](const std::shared_ptr<Shared> &shared) {
+        Outcome o;
+        bool signed_out = false;
+        std::set<std::string> ids;
+        gogcom::Failure f;
+        gogcom::Plan plan;
+        if (!gogcom::owned(&ids, &f)) {
+            o = Outcome::fail(f.message);
+            signed_out = f.signed_out;
+        } else if (!ids.count(installer.gog_id)) {
+            o = Outcome::fail(t("gogNotInLibrary", {{"name", title}}));
+        } else if (!gogcom::plan(installer, language, build, config, manifest_dir, base,
+                                 [cancel] { return !cancel->load(); }, &plan, &f)) {
+            o = f.message.empty() ? Outcome::cancel() : Outcome::fail(f.message);
+            signed_out = f.signed_out;
+        } else {
+            o = gogcom::run(plan, [&](const Progress &now) {
+                post(shared, [now](Model &m) {
+                    if (m.importing_)
+                        m.importing_ = now;
+                });
+                return !cancel->load();
+            });
+            signed_out = !o.ok && !gogcom::account();
+        }
+        const std::vector<std::string> games = installer.games;
+        post(shared, [o, signed_out, games](Model &m) {
+            m.importing_.reset();
+            if (o.ok) {
+                std::string pick;
+                for (const std::string &id : games)
+                    for (const Entry &e : m.entries_)
+                        if (pick.empty() && e.spec.id == id && e.playable_here)
+                            pick = id;
+                if (pick.empty() && !games.empty())
+                    pick = games.front();
+                if (!pick.empty())
+                    m.selected_id_ = pick;
+            } else if (signed_out) {
+                m.gog_account_.reset();
+                m.gog_owned_.reset();
+                m.gog_error_ = o.error;
+                m.gog_shown_ = true;
+            } else if (!o.cancelled) {
+                m.set_notice(t("installFailed", {{"reason", o.error}}));
+            }
+            m.refresh();
+        });
+    });
 }
 
 } // namespace launcher::native

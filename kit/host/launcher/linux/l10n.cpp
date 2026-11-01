@@ -229,6 +229,8 @@ std::string progress_of(int64_t done, int64_t total) {
 }
 
 std::string interrupted_detail(const std::string &setup) {
+    if (setup == "GOG.com") // a download from GOG.com (gog.h), resumed by downloading on
+        return t("gogInterruptedDetail");
     return t("interruptedDetail", {{"setup", setup.substr(setup.find_last_of('/') + 1)}});
 }
 

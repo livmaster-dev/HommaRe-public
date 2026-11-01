@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -20,7 +21,7 @@ namespace launcher::native {
 
 // An install or a GOG update under way, for the progress dialog.
 struct Progress {
-    enum Phase { Copying, Checking, Extracting, Verifying, Patching };
+    enum Phase { Copying, Checking, Extracting, Verifying, Patching, Downloading };
     std::string name;
     Phase phase = Copying;
     int files_done = 0, files_total = 0;
@@ -55,6 +56,12 @@ struct InstallMarker {
     std::vector<std::string> games;
     // The innoextract that was unpacking into the folder.
     int64_t helper_pid = 0;
+    // An install from GOG.com (setup "GOG.com"): resuming it downloads the
+    // same build in the same language (a launcher language code).
+    struct Gog {
+        std::string product, build, language;
+    };
+    std::optional<Gog> gog;
     static bool read(const std::string &root, InstallMarker *out);
     bool write(const std::string &root) const;
 };

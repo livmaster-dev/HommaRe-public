@@ -133,6 +133,15 @@ StatusInfo status_info(const Entry &e) {
 }
 
 // The same on the parchment (SkinStatus).
+// The main button of a game that is not here: GOG.com's panel where the
+// launcher can download (gog.h), else the installers' picker.
+void install_start(Model &m) {
+    if (m.gog_available())
+        m.show_gog();
+    else
+        m.pick_installer();
+}
+
 std::pair<std::string, Color> skin_status(const Entry &e) {
     if (!e.playable_here && !e.interrupted() && e.state.kind != GameState::NotFound)
         return {t("portInTheWorks"), rgb(0x7a4a12)};
@@ -473,7 +482,7 @@ float skin_details(Ui &u, const Entry &e, float x, float y, float w, bool draw) 
     Model &m = u.m;
     if (installs(e)) {
         primary = t("installFromGog");
-        act = [&m] { m.pick_installer(); };
+        act = [&m] { install_start(m); };
     } else if (e.interrupted()) {
         primary = t("resumeInstall");
         act = [&m] { m.resume_install(); };
@@ -589,7 +598,7 @@ void skin_scroll(Ui &u, float x, float y, float w, float h) {
     };
     View &v = u.v;
     const std::vector<Link> links = {
-        {t("installFromGog"), "menu:install", [&m] { m.pick_installer(); }},
+        {t("installFromGog"), "menu:install", [&m] { install_start(m); }},
         {t("settings"), "menu:settings", [&v] { v.key(SDLK_COMMA, SDL_KMOD_CTRL); }},
         {t("quit"), "menu:quit", [&m] { m.quit(); }}};
     const Style link{Face::Menu, 25, skin_color::navy};
@@ -752,6 +761,8 @@ const char *phase_key(Progress::Phase p) {
         return "phaseUnpacking";
     case Progress::Verifying:
         return "phaseVerifying";
+    case Progress::Downloading:
+        return "phaseDownloading";
     default:
         return "phasePatching";
     }
@@ -1057,7 +1068,7 @@ float flat_actions(Ui &u, const Entry &e, float x, float y, float w, bool draw) 
     bool enabled = true;
     if (installs(e)) {
         label = t("installFromGog");
-        act = [&m] { m.pick_installer(); };
+        act = [&m] { install_start(m); };
     } else if (e.interrupted()) {
         label = t("resumeInstall");
         act = [&m] { m.resume_install(); };
@@ -1182,7 +1193,7 @@ void flat_narrow(Ui &u) {
                                   : e->interrupted() ? t("resumeInstall")
                                                      : t("play");
         std::function<void()> act =
-            installs(*e)       ? std::function<void()>([&m] { m.pick_installer(); })
+            installs(*e)       ? std::function<void()>([&m] { install_start(m); })
             : e->interrupted() ? std::function<void()>([&m] { m.resume_install(); })
                                : std::function<void()>([&m] { m.play(); });
         const bool enabled = installs(*e) || e->interrupted() || e->can_play();
@@ -1537,6 +1548,130 @@ void alert(Ui &u, const std::string &text) {
     u.v.cancel_action_ = ok;
 }
 
+// GOG.com's panel (Model::show_gog): sign in, the account's games, the
+// language of their files, Download; installer files instead. Laid out in a
+// box 620 points wide; its natural height for `draw` false.
+float gog_panel(Ui &u, float H, bool draw) {
+    Model &m = u.m;
+    const float W = 620, x = 30, w = W - 60;
+    const Color orange = rgbf(0.98f, 0.66f, 0.30f);
+    if (draw) {
+        const Rect r = u.sp.r(0, 0, W, H);
+        u.c.shadow(r, int(30 * u.sp.s), rgbf(0, 0, 0, 0.6f));
+        u.c.rounded(r, int(16 * u.sp.s), alpha(theme::ink, 0.97f));
+        u.c.rounded(r, int(16 * u.sp.s), theme::stroke, 1);
+        u.hit(0, 0, W, H, "gogpanel", nullptr);
+    }
+    float y = 28;
+    const Style title{Face::SerifBold, 24, theme::text};
+    if (draw)
+        u.say(x, y, t("gogTitle"), title);
+    y += u.line(title) + 10;
+    const Style body{Face::Sans, 14, theme::dim, 0, false, 3};
+    auto paragraph = [&](const std::string &text, const Style &st) {
+        const auto ls = u.wrap(text, st, w);
+        if (draw)
+            u.lines(x, y, w, ls, st);
+        y += u.height(ls.size(), st);
+    };
+    paragraph(t("gogIntro"), body);
+    y += 18;
+    const auto &account = m.gog_account();
+    // The account: Sign in, or who is signed in and Sign out.
+    if (!account) {
+        const std::string label = m.gog_busy() ? t("gogSigningIn") : t("gogSignIn");
+        const float bw = gold_width(u, label);
+        if (draw) {
+            gold_button(u, x, y, bw, label, "gog:signin", [&m] { m.gog_sign_in(); }, !m.gog_busy());
+            if (!m.gog_busy())
+                u.v.default_action_ = [&m] { m.gog_sign_in(); };
+        }
+        y += 52 + 18;
+    } else {
+        const std::string who = account->empty() ? t("gogSignedIn") : t("gogSignedInAs", {{"name", *account}});
+        const float sw = ghost_width(u, t("gogSignOut"));
+        const Style st{Face::Sans, 15, theme::text};
+        if (draw) {
+            u.say(x, y + (34 - u.line(st)) / 2, u.fit(who, st, w - sw - 16), st);
+            ghost_button(u, x + w - sw, y, sw, t("gogSignOut"), "gog:signout", [&m] { m.gog_sign_out(); });
+        }
+        y += 34 + 18;
+        // The language of the game's files, of those with manifests.
+        const Style label{Face::Sans, 13, theme::dim};
+        if (draw)
+            u.say(x, y, t("gogGameLanguage"), label);
+        y += u.line(label) + 8;
+        std::vector<std::string> codes = m.gog_languages(), names;
+        std::vector<float> widths;
+        for (const std::string &c : codes) {
+            std::string name = c;
+            for (const Language &l : languages())
+                if (l.code == c)
+                    name = l.name;
+            names.push_back(name);
+            widths.push_back(ghost_width(u, name) + 8);
+        }
+        const auto places = flow(widths, w, 8);
+        int rows = 0;
+        for (size_t i = 0; i < codes.size(); ++i) {
+            rows = std::max(rows, places[i].row + 1);
+            if (!draw)
+                continue;
+            const float bx = x + places[i].x, by = y + float(places[i].row) * 42;
+            const std::string code = codes[i];
+            ghost_button(u, bx, by, widths[i] - 8, names[i], "gog:lang:" + code,
+                         [&m, code] { m.set_gog_language(code); });
+            if (code == m.gog_language())
+                u.c.rounded(u.sp.r(bx, by, widths[i] - 8, 34), int(17 * u.sp.s), theme::gold, 2);
+        }
+        y += float(std::max(rows, 1)) * 42 + 10;
+        // Each installer: in the library or not, about how big, Download.
+        const auto &owned = m.gog_owned();
+        for (const InstallerSpec &i : m.config().installers) {
+            const std::string name = i.title.text().empty() ? i.folder : i.title.text();
+            const Style ns{Face::SerifBold, 17, theme::text};
+            const bool has = owned && owned->count(i.gog_id);
+            std::string state = !owned ? (m.gog_busy() ? t("gogChecking") : "")
+                                : has  ? t("gogOwned")
+                                       : t("gogNotOwned");
+            if (const int64_t size = m.gog_size(i.id); size > 0)
+                state += (state.empty() ? "" : " · ") + t("gogDownloadSize", {{"size", bytes(size)}});
+            const float dw = ghost_width(u, t("gogDownload")) + 16;
+            const Style ss{Face::Sans, 13, has ? theme::gold : theme::dim};
+            if (draw) {
+                u.say(x, y, u.fit(name, ns, w - dw - 16), ns);
+                u.say(x, y + u.line(ns) + 2, u.fit(state, ss, w - dw - 16), ss);
+                if (has) {
+                    const std::string id = i.id;
+                    ghost_button(u, x + w - dw, y + 4, dw, t("gogDownload"), "gog:get:" + id, [&m, id] {
+                        for (const InstallerSpec &s : m.config().installers)
+                            if (s.id == id)
+                                m.download_from_gog(s);
+                    });
+                }
+            }
+            y += std::max(42.0f, u.line(ns) + 2 + u.line(ss)) + 12;
+        }
+    }
+    if (!m.gog_error().empty()) {
+        paragraph(m.gog_error(), {Face::Sans, 14, orange, 0, false, 3});
+        y += 14;
+    }
+    // Installer files instead, and Cancel.
+    y += 6;
+    const float iw = ghost_width(u, t("gogUseInstallers")), cw = std::max(90.0f, ghost_width(u, t("cancel")));
+    if (draw) {
+        auto close = [&m] { m.hide_gog(); };
+        ghost_button(u, x, y, iw, t("gogUseInstallers"), "gog:files", [&m] {
+            m.hide_gog();
+            m.pick_installer();
+        });
+        ghost_button(u, x + w - cw, y, cw, t("cancel"), "gog:cancel", close);
+        u.v.cancel_action_ = close;
+    }
+    return y + 34 + 28;
+}
+
 // What a drag over the window shows: where to let go and what happens.
 void drop_overlay(Ui &u) {
     const float W = u.look.width, H = u.look.height;
@@ -1624,6 +1759,15 @@ void View::draw(Canvas &canvas, float density) {
             window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
             flat_progress(window, *p);
         }
+    } else if (model_.gog_shown()) {
+        settings_ = menu_ = false;
+        canvas.fill({0, 0, canvas.width(), canvas.height()}, rgbf(0, 0, 0, 0.55f));
+        // Its height from a pass that only measures.
+        Ui probe = modal(620, 900);
+        const float natural = gog_panel(probe, 900, false);
+        Ui mu = modal(620, natural);
+        window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
+        gog_panel(mu, natural, true);
     } else if (settings_ && u.skin) {
         canvas.fill({0, 0, canvas.width(), canvas.height()}, rgbf(0.063f, 0.031f, 0.012f, 0.62f));
         // Its height from a pass that only measures.

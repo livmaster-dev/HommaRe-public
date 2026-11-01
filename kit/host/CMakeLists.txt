@@ -305,11 +305,13 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID) AND RECOMP_NATIVE_LAUNCHER)
   set(POP_NATIVE_LAUNCHER_CORE ${HOST}/launcher/linux/config.cpp ${HOST}/launcher/linux/detect.cpp
                                ${HOST}/launcher/linux/installer.cpp ${HOST}/launcher/linux/skin.cpp
                                ${HOST}/launcher/linux/l10n.cpp ${HOST}/launcher/linux/text.cpp
-                               ${HOST}/launcher/linux/layout.cpp ${pop_strings_cpp})
+                               ${HOST}/launcher/linux/layout.cpp ${HOST}/launcher/linux/gog.cpp
+                               ${pop_strings_cpp})
   add_library(launcher_native OBJECT ${POP_NATIVE_LAUNCHER_CORE} ${HOST}/launcher/linux/model.cpp
                                      ${HOST}/launcher/linux/view.cpp ${HOST}/launcher/linux/bridge.cpp)
   if(ANDROID)
-    target_sources(launcher_native PRIVATE ${HOST}/launcher/linux/android_files.cpp)
+    target_sources(launcher_native PRIVATE ${HOST}/launcher/linux/android_files.cpp
+                                          ${HOST}/launcher/linux/gog_android.cpp)
   endif()
   target_include_directories(launcher_native PRIVATE ${POP_ROOT} ${POP_ROOT}/runtime ${CMAKE_BINARY_DIR}/generated)
   target_compile_options(launcher_native PRIVATE ${POP_WARN_STRICT})

@@ -106,6 +106,7 @@ bool parse_config(const std::string &text, Config *out, std::string *error) {
             InstallerSpec s;
             s.id = i.str("id", "");
             s.gog_id = i.str("gogId", "");
+            s.gog_build = i.str("gogBuild", "");
             s.folder = i.str("folder", "");
             s.title = localized(i.get("title"));
             s.manifests = strings(i.get("manifests"));

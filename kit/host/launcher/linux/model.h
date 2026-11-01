@@ -15,9 +15,11 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -156,6 +158,49 @@ class Model {
     void cancel_import();
     void pick_folder();
     void pick_installer(const std::string &message = "");
+
+    // GOG.com (gog.h): the player signs in and the games they own there are
+    // downloaded, where the platform offers it (Android).
+    bool gog_available() const;
+    bool gog_shown() const {
+        return gog_shown_;
+    }
+    void show_gog();
+    void hide_gog() {
+        gog_shown_ = false;
+    }
+    // The signed-in account's name ("" when GOG gave none); nothing when no one is.
+    const std::optional<std::string> &gog_account() const {
+        return gog_account_;
+    }
+    // The GOG ids of the account's games; nothing until known.
+    const std::optional<std::set<std::string>> &gog_owned() const {
+        return gog_owned_;
+    }
+    // A sign-in or a look at the library is under way.
+    bool gog_busy() const {
+        return gog_busy_;
+    }
+    // What went wrong in the GOG panel, shown there.
+    const std::string &gog_error() const {
+        return gog_error_;
+    }
+    // The language of the game's files a download brings (a code of gog_languages()).
+    const std::string &gog_language() const {
+        return gog_language_;
+    }
+    void set_gog_language(const std::string &code);
+    // The languages offered: those every installer has a manifest for,
+    // whose files are checked against it.
+    std::vector<std::string> gog_languages() const;
+    // About how much `installer`'s download is in the chosen language (0: not known yet).
+    int64_t gog_size(const std::string &installer) const;
+    void gog_sign_in();
+    void gog_sign_out();
+    // Downloads `installer`'s games into the Games folder; `source` resumes
+    // an unfinished download (its build and language).
+    void download_from_gog(const InstallerSpec &installer,
+                           const std::optional<InstallMarker::Gog> &source = std::nullopt);
     void reveal_selected();
     void reveal_saves();
     // Whether this platform has a file manager to show a folder in (not on
@@ -173,6 +218,9 @@ class Model {
     std::vector<std::string> candidate_roots() const;
     void remember(const std::string &root);
     void install_next();
+    void gog_signed_in(const std::string &code);
+    void refresh_gog_library();
+    void refresh_gog_sizes();
     // Runs `work` on a thread of its own; it hands results back with post().
     void run_worker(std::function<void(const std::shared_ptr<Shared> &)> work);
     bool store(const char *key, int value);
@@ -197,6 +245,12 @@ class Model {
     // GOG installers waiting for the one being installed; updates queued with
     // installers say nothing when there is nothing to do.
     std::vector<std::string> install_queue_, quiet_patches_;
+
+    bool gog_shown_ = false, gog_busy_ = false;
+    std::optional<std::string> gog_account_;
+    std::optional<std::set<std::string>> gog_owned_;
+    std::string gog_error_, gog_language_;
+    std::map<std::string, int64_t> gog_sizes_;
 
     std::shared_ptr<Shared> shared_;
     // The install under way stops when this is set.

@@ -360,6 +360,15 @@ int android_open_document(const std::string &uri) {
     return open_fd(uri, "r");
 }
 
+void android_import_activity(bool active, int64_t done, int64_t total, const std::string &current) {
+    resolve_activity();
+    JNIEnv *e = env();
+    jmethodID m = e->GetStaticMethodID(g_activity, "launcherImportActivity", "(ZJJLjava/lang/String;)V");
+    jstring c = jstr(e, current);
+    e->CallStaticVoidMethod(g_activity, m, jboolean(active), jlong(done), jlong(total), c);
+    e->DeleteLocalRef(c);
+}
+
 bool android_list_tree(const std::string &tree, std::vector<Entry> *entries,
                        std::vector<std::string> *documents, std::string *error) {
     resolve_activity();

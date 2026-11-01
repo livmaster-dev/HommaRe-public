@@ -73,6 +73,10 @@ int android_open_document(const std::string &uri);
 // (documents[entry.index]); false with *error set when it cannot be read.
 bool android_list_tree(const std::string &tree, std::vector<Entry> *entries,
                        std::vector<std::string> *documents, std::string *error);
+// An install or download under way (`active`), and how far it is: the
+// foreground service that keeps the app running with the screen off, and
+// its notification.
+void android_import_activity(bool active, int64_t done, int64_t total, const std::string &current);
 #endif
 
 } // namespace launcher
