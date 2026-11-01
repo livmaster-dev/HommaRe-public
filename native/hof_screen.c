@@ -136,6 +136,13 @@ void hof_screen_span(float *x, float *w) {
     *w = 1024.0f + 2.0f * g_margin_x;
 }
 
+/* HOMM5_SCREEN_SPAN_Y for native/ui_bounds.c: the same down, from -m to
+ * 768 + m on a screen taller than 4:3. */
+void hof_screen_span_y(float *y, float *h) {
+    *y = -g_margin_y;
+    *h = 768.0f + 2.0f * g_margin_y;
+}
+
 static float real_w(void) {
     return g_known ? g_real_w : rdf32(SCREEN_W);
 }

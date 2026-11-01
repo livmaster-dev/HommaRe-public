@@ -60,6 +60,7 @@
 /* native/phone_layout_table.h: no wait button in a battle. */
 #define HOMM5_PHONE_LAYOUT_HOF 1
 #define HOMM5_SCREEN_SPAN hof_screen_span
+#define HOMM5_SCREEN_SPAN_Y hof_screen_span_y /* and down, on a screen taller than 4:3 */
 #define HOMM5_STRETCH_ROOTS 1
 /* A battle's stack counter (native/hof_screen.c hof_counter_window). */
 #define HOMM5_COUNTER_WINDOW hof_counter_window
