@@ -69,6 +69,14 @@ void android_pick_documents(PickDone done);
 void android_pick_tree(PickDone done);
 // A document's contents as a descriptor the caller owns, or -1.
 int android_open_document(const std::string &uri);
+// A ZIP the player picks to read (Picked.uri), or a new document the player
+// names and places, `suggested` its name, to write (android_write_document).
+void android_pick_zip_document(PickDone done);
+void android_create_document(const std::string &suggested, PickDone done);
+// Copies `path` into the document `uri` (truncated first); false when either
+// cannot be opened or the copy fails. And the other way round.
+bool android_write_document(const std::string &uri, const std::string &path);
+bool android_read_document(const std::string &uri, const std::string &path);
 // Everything under a picked folder, with each entry's document URI
 // (documents[entry.index]); false with *error set when it cannot be read.
 bool android_list_tree(const std::string &tree, std::vector<Entry> *entries,

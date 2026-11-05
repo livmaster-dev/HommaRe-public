@@ -385,12 +385,67 @@ def android_stage(build_root, cfg, *, gen_dirs, game_dir):
         shutil.copy2(ROOT / "third_party/ffmpeg/NOTICE.md", notice)
     else:
         notice.unlink(missing_ok=True)
+    # The upscaler's licence (third_party/sgsr: the Vulkan renderer's split frame).
+    (out / "app/src/main/assets").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "third_party/sgsr/LICENSE", out / "app/src/main/assets/sgsr-LICENSE.txt")
     android_stage_layout_assets(out, game_dir)
     android_stage_core_assets(out, game_dir)
     android_stage_resources(out, cfg, build_root)
     android_stage_innoextract(out, abis, build_root, strip)
     android_stage_screen_fonts(out, cfg)
+    android_stage_icon(out, game_dir)
     return out
+
+
+# The launcher icon's sizes per density (dp 48), and the adaptive icon's
+# foreground (dp 108: the mask shows its middle).
+ANDROID_ICON_PX = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+
+
+def android_stage_icon(out, game_dir):
+    """The app's icon from the game's icon.png (the artwork the Apple bundles
+    take theirs from): res/mipmap-<density>/ic_launcher.png for each density
+    and an adaptive icon (Android 8 and later) whose foreground is the same
+    picture at 108 dp, over black, so the launcher's mask crops its edges
+    rather than shrinking it. Resized with Pillow, else macOS's sips; with
+    neither, the app keeps the system's icon."""
+    res = Path(out) / "app/src/main/res"
+    for folder in res.glob("mipmap-*"):
+        shutil.rmtree(folder)
+    source = Path(game_dir) / "icon.png" if game_dir else None
+    if source is None or not source.is_file():
+        return False
+
+    def resize(dest, px):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            from PIL import Image
+            with Image.open(source) as im:
+                im.convert("RGB").resize((px, px), Image.LANCZOS).save(dest)
+            return True
+        except ImportError:
+            pass
+        if shutil.which("sips"):
+            r = subprocess.run(["sips", "-z", str(px), str(px), str(source), "--out", str(dest)],
+                               capture_output=True)
+            return r.returncode == 0
+        return False
+
+    for density, px in ANDROID_ICON_PX.items():
+        if not (resize(res / ("mipmap-" + density) / "ic_launcher.png", px) and
+                resize(res / ("mipmap-" + density) / "ic_launcher_foreground.png", px * 108 // 48)):
+            print("warning: no image tool for the app icon (Pillow or sips)", file=sys.stderr)
+            for folder in res.glob("mipmap-*"):
+                shutil.rmtree(folder)
+            return False
+    adaptive = res / "mipmap-anydpi-v26/ic_launcher.xml"
+    adaptive.parent.mkdir(parents=True, exist_ok=True)
+    adaptive.write_text('<?xml version="1.0" encoding="utf-8"?>\n'
+                        '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                        '    <background android:drawable="@android:color/black" />\n'
+                        '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+                        '</adaptive-icon>\n')
+    return True
 
 
 def android_stage_screen_fonts(out, cfg):

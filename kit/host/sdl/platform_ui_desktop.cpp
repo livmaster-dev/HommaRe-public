@@ -22,6 +22,7 @@
 #include "game_config.h"
 #include <android/log.h>
 #include "../controls/json.h"
+#include "../../runtime/native_seam.h"
 #include <mutex>
 #include <fstream>
 #include <iterator>
@@ -251,6 +252,12 @@ GamePath platform_ui_resolve_game(const char *flag, std::string *error) {
     return game_path_resolve(flag); // an empty result means: show the picker
 }
 
+#ifdef __ANDROID__
+namespace {
+void hand_over_pause_save(); // below
+}
+#endif
+
 SDL_Window *platform_ui_create_window(const char *title, int window_w, int window_h, int min_w,
                                       int min_h, SDL_WindowFlags surface_flag, int *window_mode) {
 #ifdef __ANDROID__
@@ -265,6 +272,7 @@ SDL_Window *platform_ui_create_window(const char *title, int window_w, int windo
             },
             nullptr);
         watching = true;
+        hand_over_pause_save();
     }
     // A phone rotates live between portrait and landscape; a tablet stays
     // landscape. This has to run here rather than in platform_ui_init_hints:
@@ -321,6 +329,41 @@ SDL_Window *platform_ui_create_window(const char *title, int window_w, int windo
     return w;
 #endif
 }
+
+#ifdef __ANDROID__
+// The game may be closed from the recents screen without reaching its own
+// exit, which is where it writes its settings (the chosen profile, the
+// options), so it saves them going to the background, as on iOS
+// (platform_ui_ios.mm save_before_background). Not from the lifecycle events:
+// SDL sends those from inside its event pump on the game's thread and goes on
+// to block that pump until the app comes back, so the game never reaches the
+// frame that saves (recomp_app_background). The activity asks instead, from
+// its onPause before SDL hears of the pause (RecompActivity.onPause), with
+// this copy's function (a game module has its own host), and waits there.
+namespace {
+void pause_save() {
+    recomp_app_background();
+}
+
+void hand_over_pause_save() {
+    static bool logged = false;
+    JNIEnv *env = haptics_env();
+    jclass cls = env ? haptics_activity_class(env) : nullptr;
+    if (!cls)
+        return;
+    jmethodID m = env->GetStaticMethodID(cls, "setPauseSave", "(J)V");
+    if (jni_failed(env, "[pause] GetStaticMethodID(setPauseSave) failed", &logged) || !m)
+        return;
+    env->CallStaticVoidMethod(cls, m, jlong(reinterpret_cast<intptr_t>(&pause_save)));
+    jni_failed(env, "[pause] setPauseSave failed", &logged);
+}
+} // namespace
+
+extern "C" JNIEXPORT void JNICALL Java_dev_recompkit_RecompActivity_nativePauseSave(JNIEnv *, jclass, jlong fn) {
+    if (auto save = reinterpret_cast<void (*)()>(static_cast<intptr_t>(fn)))
+        save();
+}
+#endif
 
 bool platform_ui_handle_lifecycle(const SDL_Event &event) {
 #ifdef __ANDROID__

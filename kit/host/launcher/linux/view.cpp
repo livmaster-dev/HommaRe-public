@@ -1324,6 +1324,13 @@ std::vector<Row> setting_rows(Model &m) {
                         {t("auto"), t("always"), t("never")},
                         p == 2 ? 1 : p == 0 ? 2 : 0,
                         [&m](int i) { m.set_phone_interface(i == 1 ? 2 : i == 2 ? 0 : 1); }});
+        // The 3D's size (the rest upscaled), as the SwiftUI launcher's
+        // Graphics quality has it.
+        rows.push_back({t("renderQuality"),
+                        {t("auto"), t("renderNative"), t("renderQualityChoice"), t("renderBalanced"),
+                         t("renderPerformance")},
+                        m.render_quality(),
+                        [&m](int i) { m.set_render_quality(i); }});
         // The game's commands beside the camera (the control panel), and
         // native touch, as the SwiftUI launcher shows them.
         rows.push_back({t("commandPanel"),
@@ -1488,6 +1495,18 @@ float skin_settings(Ui &u, float H, bool draw) {
                             [&m] { m.reveal_saves(); });
         }
         y += h + 14;
+        if (Model::can_transfer_saves()) {
+            // To a ZIP the player keeps, and back (another device, a backup).
+            const float ew = button_width(u, Kind::Small, t("exportSaves"));
+            const float iw = button_width(u, Kind::Small, t("importSaves"));
+            if (draw) {
+                skin_button(u, Kind::Small, x + w - ew - 14 - iw, y, ew, t("exportSaves"), "exportsaves",
+                            [&m] { m.export_saves(); });
+                skin_button(u, Kind::Small, x + w - iw, y, iw, t("importSaves"), "importsaves",
+                            [&m] { m.import_saves(); });
+            }
+            y += 38 + 14;
+        }
     }
     if (Model::can_share_logs()) {
         // The logs, for a report of a problem.
@@ -1580,6 +1599,18 @@ float flat_settings(Ui &u, float H, bool draw) {
         row(r.title, r.choices, r.chosen, "set:" + r.title, r.choose);
     row(t("gpuSkin"), {t("on"), t("off")}, m.gpu_skin() ? 0 : 1, "set:gpuskin",
         [&m](int i) { m.set_gpu_skin(i == 0); });
+    if (Model::can_transfer_saves()) {
+        if (draw)
+            u.say(x, y, t("savesFolder"), label);
+        y += u.line(label) + 8;
+        if (draw) {
+            const float ew = ghost_width(u, t("exportSaves"));
+            ghost_button(u, x, y, ew, t("exportSaves"), "exportsaves", [&m] { m.export_saves(); });
+            ghost_button(u, x + ew + 8, y, ghost_width(u, t("importSaves")), t("importSaves"), "importsaves",
+                         [&m] { m.import_saves(); });
+        }
+        y += 42 + 10;
+    }
     if (Model::can_share_logs()) {
         if (draw)
             u.say(x, y, t("logsLabel"), label);

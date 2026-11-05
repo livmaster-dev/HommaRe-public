@@ -17,6 +17,7 @@
 #include "../../../dx/d3d9_shader.h"
 #include "../../../dx/host_d9.h"
 #include "../../../platform/os.h"
+#include "../../../runtime/display_seam.h"
 #include "../../present.h"
 #include "../d3d9_backend.h"
 #include "../d3d9_common.h"
@@ -45,6 +46,114 @@
 bool log_once(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 namespace {
+
+// ---- the split frame's upscaler: Snapdragon Game Super Resolution 1 ---------
+// Qualcomm's SGSR 1 mobile shader (third_party/sgsr: sgsr1_shader_mobile.frag,
+// BSD-3-Clause, Copyright (c) 2025 Qualcomm Innovation Center, Inc.), as
+// Vulkan GLSL: the viewport in a push constant, the sampler in set 0, the
+// gather component a constant, no precision on constructors. RGBA mode (green as luma), its own threshold
+// and sharpness. A full-screen triangle draws it.
+const char *const kUpscaleVertex = R"(#version 450
+layout(location = 0) out highp vec4 in_TEXCOORD0;
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    in_TEXCOORD0 = vec4(p, 0.0, 0.0);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+const char *const kUpscalePixel = R"(#version 450
+precision mediump float;
+precision highp int;
+#define OperationMode 1
+#define EdgeThreshold 8.0/255.0
+#define EdgeSharpness 2.0
+layout(push_constant) uniform Viewport { highp vec4 ViewportInfo; };
+layout(set = 0, binding = 0) uniform mediump sampler2D ps0;
+layout(location = 0) in highp vec4 in_TEXCOORD0;
+layout(location = 0) out vec4 out_Target0;
+
+float fastLanczos2(float x)
+{
+	float wA = x-4.0;
+	float wB = x*wA-wA;
+	wA *= wA;
+	return wB*wA;
+}
+vec2 weightY(float dx, float dy,float c, float std)
+{
+	float x = ((dx*dx)+(dy* dy))* 0.55 + clamp(abs(c)*std, 0.0, 1.0);
+	float w = fastLanczos2(x);
+	return vec2(w, w * c);
+}
+
+void main()
+{
+	const int mode = OperationMode;
+	float edgeThreshold = EdgeThreshold;
+	float edgeSharpness = EdgeSharpness;
+
+	vec4 color;
+	color.xyz = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyz;
+
+	highp vec2 imgCoord = ((in_TEXCOORD0.xy*ViewportInfo.zw)+vec2(-0.5,0.5));
+	highp vec2 imgCoordPixel = floor(imgCoord);
+	highp vec2 coord = (imgCoordPixel*ViewportInfo.xy);
+	vec2 pl = (imgCoord+(-imgCoordPixel));
+	vec4  left = textureGather(ps0,coord, mode);
+
+	float edgeVote = abs(left.z - left.y) + abs(color[mode] - left.y)  + abs(color[mode] - left.z) ;
+	if(edgeVote > edgeThreshold)
+	{
+		coord.x += ViewportInfo.x;
+
+		vec4 right = textureGather(ps0,coord + vec2(ViewportInfo.x, 0.0), mode);
+		vec4 upDown;
+		upDown.xy = textureGather(ps0,coord + vec2(0.0, -ViewportInfo.y),mode).wz;
+		upDown.zw  = textureGather(ps0,coord+ vec2(0.0, ViewportInfo.y), mode).yx;
+
+		float mean = (left.y+left.z+right.x+right.w)*0.25;
+		left = left - vec4(mean);
+		right = right - vec4(mean);
+		upDown = upDown - vec4(mean);
+		color.w =color[mode] - mean;
+
+		float sum = (((((abs(left.x)+abs(left.y))+abs(left.z))+abs(left.w))+(((abs(right.x)+abs(right.y))+abs(right.z))+abs(right.w)))+(((abs(upDown.x)+abs(upDown.y))+abs(upDown.z))+abs(upDown.w)));
+		float std = 2.181818/sum;
+
+		vec2 aWY = weightY(pl.x, pl.y+1.0, upDown.x,std);
+		aWY += weightY(pl.x-1.0, pl.y+1.0, upDown.y,std);
+		aWY += weightY(pl.x-1.0, pl.y-2.0, upDown.z,std);
+		aWY += weightY(pl.x, pl.y-2.0, upDown.w,std);
+		aWY += weightY(pl.x+1.0, pl.y-1.0, left.x,std);
+		aWY += weightY(pl.x, pl.y-1.0, left.y,std);
+		aWY += weightY(pl.x, pl.y, left.z,std);
+		aWY += weightY(pl.x+1.0, pl.y, left.w,std);
+		aWY += weightY(pl.x-1.0, pl.y-1.0, right.x,std);
+		aWY += weightY(pl.x-2.0, pl.y-1.0, right.y,std);
+		aWY += weightY(pl.x-2.0, pl.y, right.z,std);
+		aWY += weightY(pl.x-1.0, pl.y, right.w,std);
+
+		float finalY = aWY.y/aWY.x;
+
+		float maxY = max(max(left.y,left.z),max(right.x,right.w));
+		float minY = min(min(left.y,left.z),min(right.x,right.w));
+		finalY = clamp(edgeSharpness*finalY, minY, maxY);
+
+		float deltaY = finalY -color.w;
+
+		//smooth high contrast input
+		deltaY = clamp(deltaY, -23.0 / 255.0, 23.0 / 255.0);
+
+		color.x = clamp((color.x+deltaY),0.0,1.0);
+		color.y = clamp((color.y+deltaY),0.0,1.0);
+		color.z = clamp((color.z+deltaY),0.0,1.0);
+	}
+
+	color.w = 1.0;  //assume alpha channel is not used
+	out_Target0.xyzw = color;
+}
+)";
 
 // ---- a driver that crashes compiling a pipeline ---------------------------
 // Some drivers' shader compilers fault on a pipeline instead of failing it
@@ -498,6 +607,7 @@ class VkRenderer final : public D9Backend {
                 props_.limits.maxPerStageDescriptorStorageBuffers, vertex_stores_ ? "yes" : "no");
         uniform_align_ = std::max<uint64_t>(props_.limits.minUniformBufferOffsetAlignment, 16);
         ok_ = init_layout();
+        upscale_ok_ = ok_ && init_upscale();
         if (ok_) {
             zero_ = make_host_buffer(64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
             ok_ = zero_.buffer != VK_NULL_HANDLE;
@@ -535,6 +645,8 @@ class VkRenderer final : public D9Backend {
     // ---- textures ------------------------------------------------------
     void define(const HostD9TextureDesc &d) override {
         end_pass();
+        if (d.id && d.id == split_bb_)
+            split_restore();
         Tex &t = textures_[d.id];
         retire_tex(t);
         t = Tex{};
@@ -563,6 +675,7 @@ class VkRenderer final : public D9Backend {
         if (target && !scale_chosen_ && d.kind == HOST_D9_TEX_2D) {
             scale_chosen_ = true;
             base_rows_ = d.height;
+            base_cols_ = d.width;
             const float want = wanted_scale();
             if (want > 0)
                 scale_ = want;
@@ -570,6 +683,12 @@ class VkRenderer final : public D9Backend {
         }
         if (target && d.kind == HOST_D9_TEX_2D && scale_ != 1.0f) {
             float s = scale_;
+            // Under 1 (the render quality's share, upscaled at scene_end) only
+            // the targets of the screen's size - the back buffer, its depth, the
+            // game's copies of the screen - draw smaller, as on Metal; a shadow
+            // map, a glow or a reflection keeps the size the game gave it.
+            if (s < 1.0f && (d.width < base_cols_ || d.height < base_rows_))
+                s = 1.0f;
             // A target taller than the back buffer the scale was chosen for is
             // not supersampled past the drawable's height, as on Metal. Heroes V
             // makes a 640x480 device first and its real one (the screen's
@@ -589,9 +708,9 @@ class VkRenderer final : public D9Backend {
             const uint32_t limit = props_.limits.maxImageDimension2D;
             while (s > 1.0f && (width * s > limit || height * s > limit))
                 s -= 0.25f;
-            t.scale = std::max(1.0f, s);
-            width = (uint32_t)std::lround(width * t.scale);
-            height = (uint32_t)std::lround(height * t.scale);
+            t.scale = scale_ < 1.0f ? s : std::max(1.0f, s);
+            width = std::max<uint32_t>(1, (uint32_t)std::lround(width * t.scale));
+            height = std::max<uint32_t>(1, (uint32_t)std::lround(height * t.scale));
         }
         uint32_t max_levels = 1;
         for (uint32_t s = std::max(width, height); s > 1; s >>= 1)
@@ -647,6 +766,8 @@ class VkRenderer final : public D9Backend {
         if (it == textures_.end())
             return;
         end_pass();
+        if (id == split_bb_)
+            split_restore();
         retire_tex(it->second);
         index_texture(id, nullptr);
         textures_.erase(it);
@@ -1368,6 +1489,8 @@ class VkRenderer final : public D9Backend {
             return;
         }
         base_rows_ = t->desc.height;
+        base_cols_ = t->desc.width;
+        last_presented_ = backbuffer;
         const uint32_t pw = t->width, ph = t->height;
         const bool bgra = t->info.bgra8();
         if (bgra)
@@ -1395,6 +1518,7 @@ class VkRenderer final : public D9Backend {
                 host_present_track_command(cb);
             dev_->commit(cb);
         }
+        split_restore(); // the next frame's 3D draws small again
         ++presents_;
         if (presents_ % 300 == 1)
             report();
@@ -2009,6 +2133,14 @@ class VkRenderer final : public D9Backend {
                 depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
                 depth.clearValue.depthStencil = {z, stencil & 0xff};
             }
+        }
+        // The interface's first pass on a split back buffer: its depth (one
+        // fitted to the full size) starts cleared, as the 3D's was.
+        if (split_bb_ && split_clear_depth_ && pass_depth_view_ && t.color[0].id == split_bb_) {
+            split_clear_depth_ = false;
+            depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depth.clearValue.depthStencil = {1.0f, 0};
+            clear_stencil = true;
         }
         VkRenderingAttachmentInfo stencil_att = depth;
         stencil_att.loadOp =
@@ -2809,18 +2941,267 @@ class VkRenderer final : public D9Backend {
         host_write_ppm(path, rgb.data(), (int)w, (int)h);
     }
 
+    // The scale that fills the drawable's height with the back buffer (more
+    // rows for supersampling with RECOMP_D3D9_MIN_ROWS), or 0 when fixed by
+    // RECOMP_D3D9_SCALE or unknown. On Android with the upscaler, as on iOS
+    // with MetalFX: the share of the drawable's rows the player's render
+    // quality asks for (mods_render_fraction), under 1 upscaled at scene_end.
     float wanted_scale() const {
         if (recomp_env("D3D9_SCALE") || !base_rows_)
             return 0.0f;
         int dw = 0, dh = 0;
         if (!host_present_drawable(&dw, &dh) || dh <= 0)
             return 0.0f;
+#ifdef __ANDROID__
+        if (upscale_ok_) {
+            float s = std::round(32.0f * mods_render_fraction(dh) * dh / base_rows_) / 32.0f;
+            if (const char *max = recomp_env("D3D9_MAX_SCALE"); max && *max)
+                s = std::min(s, (float)atof(max));
+            if (s > 0.9f)
+                s = 1.0f;
+            return std::clamp(s, 1.0f / 3.0f, 1.0f);
+        }
+#endif
         int rows = dh;
         if (const char *min = recomp_env("D3D9_MIN_ROWS"))
             rows = std::max(rows, atoi(min));
         float s = std::floor(8.0f * rows / base_rows_ + 0.5f) / 8.0f;
         return std::max(1.0f, std::min(8.0f, s));
     }
+    // ---- the split frame ------------------------------------------------------
+    // The pipeline that upscales the 3D (SGSR 1, kUpscalePixel) into the back
+    // buffer's full size. Android only (the render quality's share is iOS's
+    // there); RECOMP_VULKAN_UPSCALE=0 leaves it out, and the game's own size is
+    // drawn again.
+    bool init_upscale() {
+#ifndef __ANDROID__
+        return false;
+#else
+        if (const char *v = recomp_env("VULKAN_UPSCALE"); v && v[0] == '0')
+            return false;
+        std::string error;
+        std::vector<uint32_t> vs = compile_glsl(kUpscaleVertex, false, &error);
+        std::vector<uint32_t> fs = vs.empty() ? vs : compile_glsl(kUpscalePixel, true, &error);
+        if (vs.empty() || fs.empty()) {
+            fprintf(stderr, "d3d9 vulkan: the upscaler did not compile: %s\n", error.c_str());
+            return false;
+        }
+        auto module = [&](const std::vector<uint32_t> &code) {
+            VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            ci.codeSize = code.size() * sizeof(uint32_t);
+            ci.pCode = code.data();
+            VkShaderModule m = VK_NULL_HANDLE;
+            vkCreateShaderModule(vk_, &ci, nullptr, &m);
+            return m;
+        };
+        up_vs_ = module(vs);
+        up_fs_ = module(fs);
+        VkDescriptorSetLayoutBinding b{};
+        b.binding = 0;
+        b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b.descriptorCount = 1;
+        b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dli.bindingCount = 1;
+        dli.pBindings = &b;
+        VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &up_dsl_;
+        pli.pushConstantRangeCount = 1;
+        pli.pPushConstantRanges = &pc;
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
+        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets = 16;
+        dpi.poolSizeCount = 1;
+        dpi.pPoolSizes = &ps;
+        VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
+        if (!up_vs_ || !up_fs_ || vkCreateDescriptorSetLayout(vk_, &dli, nullptr, &up_dsl_) != VK_SUCCESS ||
+            vkCreatePipelineLayout(vk_, &pli, nullptr, &up_layout_) != VK_SUCCESS ||
+            vkCreateDescriptorPool(vk_, &dpi, nullptr, &up_pool_) != VK_SUCCESS ||
+            vkCreateSampler(vk_, &sc, nullptr, &up_sampler_) != VK_SUCCESS)
+            return false;
+        VkPipelineShaderStageCreateInfo st[2]{};
+        for (int i = 0; i < 2; ++i) {
+            st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            st[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
+            st[i].module = i ? up_fs_ : up_vs_;
+            st[i].pName = "main";
+        }
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vps.viewportCount = 1;
+        vps.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState att{};
+        att.colorWriteMask = 0xf;
+        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        cb.attachmentCount = 1;
+        cb.pAttachments = &att;
+        const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dy.dynamicStateCount = 2;
+        dy.pDynamicStates = dyn;
+        const VkFormat bgra = VK_FORMAT_B8G8R8A8_UNORM;
+        VkPipelineRenderingCreateInfo pr{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        pr.colorAttachmentCount = 1;
+        pr.pColorAttachmentFormats = &bgra;
+        VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        gp.pNext = &pr;
+        gp.stageCount = 2;
+        gp.pStages = st;
+        gp.pVertexInputState = &vi;
+        gp.pInputAssemblyState = &ia;
+        gp.pViewportState = &vps;
+        gp.pRasterizationState = &rs;
+        gp.pMultisampleState = &ms;
+        gp.pColorBlendState = &cb;
+        gp.pDynamicState = &dy;
+        gp.layout = up_layout_;
+        g_compiling = 1;
+        const VkResult made = vkCreateGraphicsPipelines(vk_, cache_, 1, &gp, nullptr, &up_pipe_);
+        g_compiling = 0;
+        if (made != VK_SUCCESS) {
+            up_pipe_ = VK_NULL_HANDLE;
+            return false;
+        }
+        fprintf(stderr, "d3d9 vulkan: the 3D can be drawn smaller and upscaled (SGSR 1)\n");
+        return true;
+#endif
+    }
+
+    VkDescriptorSet upscale_set(VkImageView source) {
+        auto it = up_sets_.find(source);
+        if (it != up_sets_.end())
+            return it->second;
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = up_pool_;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &up_dsl_;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (vkAllocateDescriptorSets(vk_, &ai, &set) != VK_SUCCESS) {
+            // Old back buffers' sets: freed once nothing in flight uses them.
+            flush();
+            wait_all();
+            vkResetDescriptorPool(vk_, up_pool_, 0);
+            up_sets_.clear();
+            begin_frame();
+            if (vkAllocateDescriptorSets(vk_, &ai, &set) != VK_SUCCESS)
+                return VK_NULL_HANDLE;
+        }
+        VkDescriptorImageInfo ii{up_sampler_, source, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = set;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.pImageInfo = &ii;
+        vkUpdateDescriptorSets(vk_, 1, &w, 0, nullptr);
+        up_sets_[source] = set;
+        return set;
+    }
+
+    void all_barrier() {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(cur_->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                             &mb, 0, nullptr, 0, nullptr);
+    }
+
+    // scene_end (host_d9_scene_end): the 3D of this frame is in the back
+    // buffer's texture at the render quality's share; SGSR 1 upscales it into
+    // one of the game's size, which the back buffer then is until Present
+    // (split_restore), the interface drawn on it at full size over a cleared
+    // depth (begin_pass). As on Metal with MetalFX. Nothing when the back
+    // buffer is not drawn smaller, the frame was split already (a battle's
+    // second 3D view draws at full size), or RECOMP_D3D9_SPLIT=0.
+    void scene_end() override {
+        static const bool allowed = [] {
+            const char *v = recomp_env("D3D9_SPLIT");
+            return !(v && v[0] == '0');
+        }();
+        if (!allowed || !upscale_ok_ || split_bb_ || !last_presented_)
+            return;
+        Tex *t = tex_ptr(last_presented_);
+        if (!t || !t->image || !t->sample_view || t->scale >= 1.0f || !t->info.bgra8() || t->msaa ||
+            t->desc.kind != HOST_D9_TEX_2D)
+            return;
+        const uint32_t w = t->desc.width, h = t->desc.height, iw = t->width, ih = t->height;
+        if (!w || !h || !iw || !ih)
+            return;
+        end_pass();
+        if (!split_hi_.image || split_hi_.desc.id != t->desc.id || split_hi_.width != w || split_hi_.height != h) {
+            retire_tex(split_hi_);
+            split_hi_ = Tex{};
+            split_hi_.desc = t->desc;
+            split_hi_.info = t->info;
+            if (!make_image(w, h, 1, 1, t->info.format,
+                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                            1, false, &split_hi_.image, &split_hi_.memory)) {
+                split_hi_ = Tex{};
+                return;
+            }
+            split_hi_.width = w;
+            split_hi_.height = h;
+            split_hi_.sample_view = make_view(split_hi_, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1, true);
+            fprintf(stderr, "d3d9 vulkan: split frame: 3D in %ux%u, upscaled to %ux%u for the interface\n", iw, ih,
+                    w, h);
+        }
+        const VkDescriptorSet set = upscale_set(t->sample_view);
+        if (!set)
+            return;
+        begin_frame();
+        all_barrier();
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = target_view(split_hi_, 0, 0);
+        color.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea = {{0, 0}, {w, h}};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &color;
+        vkCmdBeginRendering(cur_->cb, &ri);
+        vkCmdBindPipeline(cur_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, up_pipe_);
+        const VkViewport vp{0, 0, (float)w, (float)h, 0, 1};
+        const VkRect2D sc{{0, 0}, {w, h}};
+        vkCmdSetViewport(cur_->cb, 0, 1, &vp);
+        vkCmdSetScissor(cur_->cb, 0, 1, &sc);
+        vkCmdBindDescriptorSets(cur_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, up_layout_, 0, 1, &set, 0, nullptr);
+        const float viewport[4] = {1.0f / iw, 1.0f / ih, (float)iw, (float)ih};
+        vkCmdPushConstants(cur_->cb, up_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof viewport, viewport);
+        vkCmdDraw(cur_->cb, 3, 1, 0, 0);
+        vkCmdEndRendering(cur_->cb);
+        all_barrier();
+        es_ = EncoderState{}; // the pipeline, viewport and sets the game's draws set are gone
+        t->used = serial_;
+        split_hi_.used = serial_;
+        std::swap(*t, split_hi_);
+        split_bb_ = last_presented_;
+        split_clear_depth_ = true;
+    }
+
+    // The back buffer back at its own, smaller texture.
+    void split_restore() {
+        if (!split_bb_)
+            return;
+        if (Tex *t = tex_ptr(split_bb_))
+            std::swap(*t, split_hi_);
+        split_bb_ = 0;
+        split_clear_depth_ = false;
+    }
+
     void follow_drawable() {
         const float want = wanted_scale();
         if (want <= 0 || std::fabs(want - scale_) < 0.01f) {
@@ -2966,6 +3347,21 @@ class VkRenderer final : public D9Backend {
 
     bool scale_chosen_ = false;
     uint32_t base_rows_ = 0;
+    uint32_t base_cols_ = 0;      // the back buffer's width, beside base_rows_
+    uint32_t last_presented_ = 0; // the back buffer, as Present names it
+    // The split frame (scene_end): the upscaler's pipeline and its sets, the
+    // back buffer's full-size texture (swapped in from scene_end to Present).
+    bool upscale_ok_ = false;
+    VkShaderModule up_vs_ = VK_NULL_HANDLE, up_fs_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout up_dsl_ = VK_NULL_HANDLE;
+    VkPipelineLayout up_layout_ = VK_NULL_HANDLE;
+    VkPipeline up_pipe_ = VK_NULL_HANDLE;
+    VkDescriptorPool up_pool_ = VK_NULL_HANDLE;
+    VkSampler up_sampler_ = VK_NULL_HANDLE;
+    std::unordered_map<VkImageView, VkDescriptorSet> up_sets_;
+    Tex split_hi_;
+    uint32_t split_bb_ = 0;
+    bool split_clear_depth_ = false;
     uint32_t capped_rows_ = 0;
     // Each shader module's GLSL, and those that fetch their own vertices:
     // what a driver that crashes compiling a pipeline was given.

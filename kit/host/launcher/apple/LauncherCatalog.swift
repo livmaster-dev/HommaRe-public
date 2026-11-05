@@ -2141,6 +2141,115 @@ enum LauncherCatalog {
    "hu": "Küldés…",
    "pl": "Wyślij…",
    "zh-Hans": "发送…"
+  },
+  "exportSaves": {
+   "en": "Export…",
+   "ru": "Экспорт…",
+   "cs": "Exportovat…",
+   "de": "Exportieren…",
+   "es": "Exportar…",
+   "fr": "Exporter…",
+   "it": "Esporta…",
+   "hu": "Exportálás…",
+   "pl": "Eksportuj…",
+   "zh-Hans": "导出…"
+  },
+  "importSaves": {
+   "en": "Import…",
+   "ru": "Импорт…",
+   "cs": "Importovat…",
+   "de": "Importieren…",
+   "es": "Importar…",
+   "fr": "Importer…",
+   "it": "Importa…",
+   "hu": "Importálás…",
+   "pl": "Importuj…",
+   "zh-Hans": "导入…"
+  },
+  "savesExported": {
+   "args": [
+    "count"
+   ],
+   "en": "Saves exported: {count} files.",
+   "ru": "Сохранения экспортированы: файлов — {count}.",
+   "cs": "Uložené hry exportovány: {count} souborů.",
+   "de": "Spielstände exportiert: {count} Dateien.",
+   "es": "Partidas exportadas: {count} archivos.",
+   "fr": "Sauvegardes exportées : {count} fichiers.",
+   "it": "Salvataggi esportati: {count} file.",
+   "hu": "Mentések exportálva: {count} fájl.",
+   "pl": "Zapisy wyeksportowane: plików: {count}.",
+   "zh-Hans": "存档已导出：{count} 个文件。"
+  },
+  "savesImported": {
+   "args": [
+    "count"
+   ],
+   "en": "Saves imported: {count} files.",
+   "ru": "Сохранения импортированы: файлов — {count}.",
+   "cs": "Uložené hry importovány: {count} souborů.",
+   "de": "Spielstände importiert: {count} Dateien.",
+   "es": "Partidas importadas: {count} archivos.",
+   "fr": "Sauvegardes importées : {count} fichiers.",
+   "it": "Salvataggi importati: {count} file.",
+   "hu": "Mentések importálva: {count} fájl.",
+   "pl": "Zapisy zaimportowane: plików: {count}.",
+   "zh-Hans": "存档已导入：{count} 个文件。"
+  },
+  "savesImportedKept": {
+   "args": [
+    "count",
+    "folder"
+   ],
+   "en": "Saves imported: {count} files. The ones they replaced are kept in {folder}.",
+   "ru": "Сохранения импортированы: файлов — {count}. Заменённые сохранены в {folder}.",
+   "cs": "Uložené hry importovány: {count} souborů. Nahrazené jsou uloženy v {folder}.",
+   "de": "Spielstände importiert: {count} Dateien. Die ersetzten liegen in {folder}.",
+   "es": "Partidas importadas: {count} archivos. Las sustituidas se guardan en {folder}.",
+   "fr": "Sauvegardes importées : {count} fichiers. Celles remplacées sont gardées dans {folder}.",
+   "it": "Salvataggi importati: {count} file. Quelli sostituiti sono conservati in {folder}.",
+   "hu": "Mentések importálva: {count} fájl. A lecseréltek itt vannak: {folder}.",
+   "pl": "Zapisy zaimportowane: plików: {count}. Zastąpione są w {folder}.",
+   "zh-Hans": "存档已导入：{count} 个文件。被替换的文件保存在 {folder}。"
+  },
+  "savesFailed": {
+   "args": [
+    "why"
+   ],
+   "en": "The saves could not be moved: {why}.",
+   "ru": "Не удалось перенести сохранения: {why}.",
+   "cs": "Uložené hry se nepodařilo přenést: {why}.",
+   "de": "Die Spielstände ließen sich nicht übertragen: {why}.",
+   "es": "No se pudieron mover las partidas: {why}.",
+   "fr": "Les sauvegardes n'ont pas pu être transférées : {why}.",
+   "it": "Impossibile trasferire i salvataggi: {why}.",
+   "hu": "A mentéseket nem sikerült áthelyezni: {why}.",
+   "pl": "Nie udało się przenieść zapisów: {why}.",
+   "zh-Hans": "无法转移存档：{why}。"
+  },
+  "noSaves": {
+   "en": "there are no saves yet",
+   "ru": "сохранений пока нет",
+   "cs": "zatím nejsou žádné uložené hry",
+   "de": "es gibt noch keine Spielstände",
+   "es": "todavía no hay partidas guardadas",
+   "fr": "il n'y a pas encore de sauvegarde",
+   "it": "non ci sono ancora salvataggi",
+   "hu": "még nincs mentés",
+   "pl": "nie ma jeszcze zapisów",
+   "zh-Hans": "还没有存档"
+  },
+  "notSavesZip": {
+   "en": "the file holds no HommaRe saves",
+   "ru": "в файле нет сохранений HommaRe",
+   "cs": "soubor neobsahuje uložené hry HommaRe",
+   "de": "die Datei enthält keine HommaRe-Spielstände",
+   "es": "el archivo no contiene partidas de HommaRe",
+   "fr": "le fichier ne contient aucune sauvegarde HommaRe",
+   "it": "il file non contiene salvataggi di HommaRe",
+   "hu": "a fájl nem tartalmaz HommaRe-mentést",
+   "pl": "plik nie zawiera zapisów HommaRe",
+   "zh-Hans": "该文件不包含 HommaRe 存档"
   }
  }
 }

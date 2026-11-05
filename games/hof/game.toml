@@ -253,7 +253,7 @@ ui_mods = ["Widescreen"]
 # Android: a Chromebook's, then a phone's or tablet's (the base game's game.toml).
 [android]
 ui_mods = ["Widescreen"]
-touch_ui_mods = ["Widescreen", "PhoneUI", "TouchUI", "NativeTouchUI"]
+touch_ui_mods = ["Widescreen", "PhoneUI", "TouchUI", "NativeTouchUI", "MobileOptions"]
 
 [launcher]
 title = "Heroes of Might and Magic V: Hammers of Fate"

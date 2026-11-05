@@ -344,6 +344,34 @@ public class RecompActivity extends SDLActivity {
             throw new java.io.IOException("Cannot remove stale core resource " + target);
     }
 
+    /**
+     * The running game's save before the app goes to the background
+     * (host/sdl/platform_ui_desktop.cpp pause_save): 0 until a game's window
+     * is up. Asked here, before SDL pauses its thread, because the game saves
+     * in its next frame and SDL's pause blocks that thread until the app comes
+     * back; waits for the save (3 s at most).
+     */
+    private static volatile long sPauseSave;
+
+    public static void setPauseSave(long fn) {
+        sPauseSave = fn;
+    }
+
+    static native void nativePauseSave(long fn);
+
+    @Override
+    protected void onPause() {
+        final long fn = sPauseSave;
+        if (fn != 0) {
+            try {
+                nativePauseSave(fn);
+            } catch (Throwable e) {
+                android.util.Log.e("recomp", "save before pause", e);
+            }
+        }
+        super.onPause();
+    }
+
     @Override
     public void onBackPressed() {
         onBackKey();

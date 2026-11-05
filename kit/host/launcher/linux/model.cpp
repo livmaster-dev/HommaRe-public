@@ -9,6 +9,7 @@
 #include "l10n.h"
 #ifdef __ANDROID__
 #include "android_files.h"
+#include "../launcher_sdl.h"
 #endif
 
 #include <SDL3/SDL.h>
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 namespace launcher::native {
 
@@ -41,6 +43,9 @@ const char *const kNativeMenus = "host.ui/native_menus";
 // native touch (1: a finger's gestures go to the game at their point; 0, the
 // default: the cursor the fingers move), as the SwiftUI launcher stores them.
 const char *const kCommandPanel = "host.touch/hotkeys";
+// The 3D's share of the screen's rows on a touch device (0 automatic, 1
+// native, 2 0.75, 3 0.6, 4 0.5; mods/display_settings.cpp), upscaled.
+const char *const kRenderQuality = "host.display/render_quality";
 const char *const kNativeTouch = "host.touch/native";
 
 // The startup videos (video/intro.xml, and intro_a1.xml for the expansions)
@@ -217,6 +222,7 @@ Model::Model(Config config, const std::string &modules, const std::string &known
     phone_interface_ = setting(kPhoneInterface, 1);
     native_menus_ = setting(kNativeMenus, 2) == 1;
     command_panel_ = setting(kCommandPanel, 1) != 0;
+    render_quality_ = std::clamp(int(setting(kRenderQuality, 0)), 0, 4);
     native_touch_ = setting(kNativeTouch, 0) != 0;
     // RECOMP_LAUNCHER_PICK=<game id>: an unattended run's choice.
     const std::string picked = env("RECOMP_LAUNCHER_PICK");
@@ -550,6 +556,11 @@ void Model::set_battle_cells(bool on) {
 void Model::set_native_menus(bool on) {
     if (store(kNativeMenus, on ? 1 : 2))
         native_menus_ = on;
+}
+
+void Model::set_render_quality(int value) {
+    if (store(kRenderQuality, value))
+        render_quality_ = value;
 }
 
 void Model::set_command_panel(bool on) {
@@ -967,6 +978,84 @@ void Model::reveal_saves() {
         return;
     mkdirs(profile_dir_);
     open_folder(profile_dir_);
+}
+
+void Model::export_saves() {
+#ifdef __ANDROID__
+    std::shared_ptr<Shared> shared = shared_;
+    const std::string zip = android::data_dir() + "/cache-saves-export.zip";
+    char name[64];
+    const time_t now = time(nullptr);
+    struct tm tm{};
+    localtime_r(&now, &tm);
+    strftime(name, sizeof name, "HommaRe saves %Y-%m-%d.zip", &tm);
+    const std::string suggested = name;
+    run_worker([zip, suggested](const std::shared_ptr<Shared> &shared) {
+        std::string error;
+        const int count = android::export_saves(zip, &error);
+        if (count < 0) {
+            post(shared, [error](Model &m) { m.set_notice(t("savesFailed", {{"why", error}})); });
+            return;
+        }
+        // Where it goes: the player names it (the picker asked for from the
+        // main thread, where the activity's class resolves); written there
+        // from the cache.
+        post(shared, [shared, zip, suggested, count](Model &) {
+            android_create_document(suggested, [shared, zip, count](std::vector<Picked> picked, std::string) {
+                if (picked.empty()) {
+                    os_unlink(zip.c_str());
+                    return;
+                }
+                const bool ok = android_write_document(picked[0].uri, zip);
+                os_unlink(zip.c_str());
+                post(shared, [ok, count](Model &m) {
+                    m.set_notice(ok ? t("savesExported", {{"count", std::to_string(count)}})
+                                    : t("savesFailed", {{"why", "cannot write the file"}}));
+                });
+            });
+        });
+    });
+#endif
+}
+
+void Model::import_saves() {
+#ifdef __ANDROID__
+    std::shared_ptr<Shared> shared = shared_;
+    android_pick_zip_document([shared](std::vector<Picked> picked, std::string) {
+        if (picked.empty())
+            return;
+        const std::string uri = picked[0].uri;
+        post(shared, [uri](Model &m) {
+            m.run_worker([uri](const std::shared_ptr<Shared> &shared) {
+                const std::string zip = android::data_dir() + "/cache-saves-import.zip";
+                std::string error, kept;
+                int count = -1;
+                if (android_read_document(uri, zip))
+                    count = android::import_saves(zip, &kept, &error);
+                else
+                    error = "cannot read the file";
+                os_unlink(zip.c_str());
+                post(shared, [count, kept, error](Model &m) {
+                    if (count < 0)
+                        m.set_notice(t("savesFailed", {{"why", error}}));
+                    else if (kept.empty())
+                        m.set_notice(t("savesImported", {{"count", std::to_string(count)}}));
+                    else
+                        m.set_notice(t("savesImportedKept", {{"count", std::to_string(count)},
+                                                            {"folder", location(kept)}}));
+                });
+            });
+        });
+    });
+#endif
+}
+
+bool Model::can_transfer_saves() {
+#ifdef __ANDROID__
+    return true;
+#else
+    return false;
+#endif
 }
 
 void Model::share_logs() {

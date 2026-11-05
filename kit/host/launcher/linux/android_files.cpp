@@ -6,12 +6,14 @@
 #include "../launcher_sdl.h"
 #include "detect.h"
 #include "l10n.h"
+#include "../../../third_party/miniz/miniz.h"
 
 #include <SDL3/SDL.h>
 
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <jni.h>
 #include <mutex>
@@ -294,6 +296,149 @@ Outcome materialize_tree(const ::launcher::Picked &picked, const std::string &ga
 void forget_picked() {
     close_kept();
     remove_tree(staging_dir());
+}
+
+namespace {
+
+bool save_file(const std::string &name) {
+    const size_t dot = name.find_last_of('.');
+    if (dot == std::string::npos)
+        return false;
+    std::string ext = name.substr(dot);
+    for (char &c : ext)
+        c = char(tolower((unsigned char)c));
+    return ext == ".sav" || ext == ".cfg";
+}
+
+// A save's path inside the app's files: under profile/ or profiles/, no
+// part empty, "." or "..".
+bool save_path(const std::string &rel) {
+    if (rel.rfind("profile/", 0) != 0 && rel.rfind("profiles/", 0) != 0)
+        return false;
+    size_t start = 0;
+    while (start <= rel.size()) {
+        const size_t end = std::min(rel.find('/', start), rel.size());
+        const std::string part = rel.substr(start, end - start);
+        if (part.empty() || part == "." || part == ".." || part.find('\\') != std::string::npos)
+            return false;
+        start = end + 1;
+    }
+    return save_file(rel);
+}
+
+void list_saves(const std::string &root, const std::string &rel, std::vector<std::string> *out) {
+    std::vector<std::string> names;
+    std::pair<std::vector<std::string> *, int> ctx(&names, 0);
+    os_listdir(
+        join(root, rel).c_str(),
+        [](const char *name, void *p) {
+            static_cast<std::pair<std::vector<std::string> *, int> *>(p)->first->push_back(name);
+            return 0;
+        },
+        &ctx);
+    for (const std::string &n : names) {
+        const std::string child = rel.empty() ? n : rel + "/" + n;
+        OsStat st{};
+        if (os_stat(join(root, child).c_str(), &st) != 0)
+            continue;
+        if (st.is_dir)
+            list_saves(root, child, out);
+        else if (save_file(n))
+            out->push_back(child);
+    }
+}
+
+} // namespace
+
+int export_saves(const std::string &zip_path, std::string *error) {
+    const std::string root = data_dir();
+    std::vector<std::string> files;
+    for (const char *top : {"profile", "profiles"}) {
+        OsStat st{};
+        if (os_stat(join(root, top).c_str(), &st) == 0 && st.is_dir)
+            list_saves(root, top, &files);
+    }
+    if (files.empty()) {
+        *error = t("noSaves");
+        return -1;
+    }
+    mz_zip_archive zip{};
+    if (!mz_zip_writer_init_file(&zip, zip_path.c_str(), 0)) {
+        *error = "cannot create " + zip_path;
+        return -1;
+    }
+    // A file it cannot read (another app's, after a copy from elsewhere) is
+    // left out, not the export.
+    int added = 0;
+    for (const std::string &rel : files) {
+        if (mz_zip_writer_add_file(&zip, rel.c_str(), join(root, rel).c_str(), nullptr, 0, MZ_BEST_SPEED))
+            ++added;
+        else
+            fprintf(stderr, "[launcher] saves export: %s cannot be read, left out\n", rel.c_str());
+    }
+    const bool ok = mz_zip_writer_finalize_archive(&zip) && added > 0;
+    mz_zip_writer_end(&zip);
+    if (!ok) {
+        os_unlink(zip_path.c_str());
+        *error = added ? "cannot finish " + zip_path : "the saves cannot be read";
+        return -1;
+    }
+    return added;
+}
+
+int import_saves(const std::string &zip_path, std::string *kept, std::string *error) {
+    kept->clear();
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, zip_path.c_str(), 0)) {
+        *error = t("notSavesZip");
+        return -1;
+    }
+    const std::string root = data_dir();
+    char when[32];
+    const time_t now = time(nullptr);
+    struct tm tm{};
+    localtime_r(&now, &tm);
+    strftime(when, sizeof when, "%Y-%m-%d %H%M%S", &tm);
+    const std::string backup = join(join(root, "Saves replaced"), when);
+    int count = 0, skipped = 0;
+    const mz_uint n = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < n; ++i) {
+        mz_zip_archive_file_stat st{};
+        if (!mz_zip_reader_file_stat(&zip, i, &st) || st.m_is_directory)
+            continue;
+        const std::string rel = st.m_filename;
+        if (!save_path(rel)) {
+            ++skipped;
+            continue;
+        }
+        const std::string target = join(root, rel);
+        OsStat have{};
+        if (os_stat(target.c_str(), &have) == 0 && !have.is_dir) {
+            const std::string aside = join(backup, rel);
+            make_dirs(aside.substr(0, aside.find_last_of('/')));
+            if (os_rename(target.c_str(), aside.c_str()) != 0) {
+                *error = "cannot keep " + rel;
+                mz_zip_reader_end(&zip);
+                return -1;
+            }
+            *kept = backup;
+        }
+        make_dirs(target.substr(0, target.find_last_of('/')));
+        if (!mz_zip_reader_extract_to_file(&zip, i, target.c_str(), 0)) {
+            *error = "cannot write " + rel;
+            mz_zip_reader_end(&zip);
+            return -1;
+        }
+        ++count;
+    }
+    mz_zip_reader_end(&zip);
+    if (count == 0) {
+        *error = t("notSavesZip");
+        return -1;
+    }
+    if (skipped)
+        fprintf(stderr, "[launcher] saves import: %d entries that are not saves left out\n", skipped);
+    return count;
 }
 
 void share_logs() {

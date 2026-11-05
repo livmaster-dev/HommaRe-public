@@ -152,6 +152,11 @@ class Model {
         return native_menus_;
     }
     void set_native_menus(bool on);
+    // host.display/render_quality: the 3D's size on a touch device, upscaled.
+    int render_quality() const {
+        return render_quality_;
+    }
+    void set_render_quality(int value);
     // host.touch/hotkeys: the game's commands on the control panel.
     bool command_panel() const {
         return command_panel_;
@@ -232,6 +237,12 @@ class Model {
                            const std::optional<InstallMarker::Gog> &source = std::nullopt);
     void reveal_selected();
     void reveal_saves();
+    // The saves of every game in the app to a ZIP the player places, and back
+    // (Android: they are in the app's own storage, out of the Files app's
+    // reach); the outcome as a notice.
+    void export_saves();
+    void import_saves();
+    static bool can_transfer_saves();
     // Whether this platform has a file manager to show a folder in (not on
     // Android, where the game and the saves are in the app's own storage).
     static bool can_reveal();
@@ -273,6 +284,7 @@ class Model {
     bool gpu_skin_ = true, skip_intro_ = false;
     bool touch_ = false, battle_cells_ = true, native_menus_ = false;
     bool command_panel_ = true, native_touch_ = false;
+    int render_quality_ = 0;
     int phone_interface_ = 1;
 
     // launcher.json: the remembered folders and the last game.

@@ -40,6 +40,16 @@ void pick(bool folder, const std::string &games_dir, const std::vector<std::stri
 // its installs are done.
 void forget_picked();
 
+// The players' saves and settings of every game in the app (profile/ and
+// profiles/ in the app's files: *.sav and *.cfg) into a ZIP at `zip_path`,
+// their paths kept; the count, or -1 with *error set.
+int export_saves(const std::string &zip_path, std::string *error);
+// The same back from a ZIP: only *.sav and *.cfg under profile/ or
+// profiles/, nothing that climbs out. A file it replaces goes first to
+// <files>/Saves replaced/<when>/, given in *kept (empty when none was
+// replaced). The count, or -1 with *error set.
+int import_saves(const std::string &zip_path, std::string *kept, std::string *error);
+
 // Hands the logs (the host's runs, how the runs before ended, the device) to
 // the system's share sheet, zipped (RecompActivity.shareLogs). On the main
 // thread.

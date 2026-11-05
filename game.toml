@@ -264,12 +264,12 @@ ui_mods = ["Widescreen"]
 
 # Android, for a Chromebook first (keyboard and touchpad, a window): the
 # desktop's layout there. On a phone or tablet the host takes touch_ui_mods
-# instead: the dragged creature's icon framed for a finger and, on a phone,
-# the phone interface, as on iOS; not MobileOptions (the game keeps its
-# resolution list).
+# instead: the dragged creature's icon framed for a finger, on a phone the
+# phone interface, and the screen resolution out of the game's options (the
+# render quality sets the 3D's size, upscaled), as on iOS.
 [android]
 ui_mods = ["Widescreen"]
-touch_ui_mods = ["Widescreen", "PhoneUI", "TouchUI", "NativeTouchUI"]
+touch_ui_mods = ["Widescreen", "PhoneUI", "TouchUI", "NativeTouchUI", "MobileOptions"]
 
 [launcher]
 title = "Heroes of Might and Magic V"

@@ -355,6 +355,40 @@ void android_pick_tree(PickDone done) {
     });
 }
 
+void android_pick_zip_document(PickDone done) {
+    resolve_activity();
+    pick(kPickSaves, "", std::move(done));
+}
+
+void android_create_document(const std::string &suggested, PickDone done) {
+    resolve_activity();
+    pick(kCreateExport, suggested, std::move(done));
+}
+
+bool android_write_document(const std::string &uri, const std::string &path) {
+    resolve_activity();
+    const int out = open_fd(uri, "w");
+    const int in = os_fd_open(path.c_str(), OS_O_RDONLY);
+    const bool ok = in >= 0 && out >= 0 && copy_fd(in, out);
+    if (in >= 0)
+        os_fd_close(in);
+    if (out >= 0)
+        os_fd_close(out);
+    return ok;
+}
+
+bool android_read_document(const std::string &uri, const std::string &path) {
+    resolve_activity();
+    const int in = open_fd(uri, "r");
+    const int out = os_fd_open(path.c_str(), OS_O_WRONLY | OS_O_CREAT | OS_O_TRUNC);
+    const bool ok = in >= 0 && out >= 0 && copy_fd(in, out);
+    if (in >= 0)
+        os_fd_close(in);
+    if (out >= 0)
+        os_fd_close(out);
+    return ok;
+}
+
 int android_open_document(const std::string &uri) {
     resolve_activity();
     return open_fd(uri, "r");

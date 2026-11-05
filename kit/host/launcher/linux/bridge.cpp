@@ -195,9 +195,11 @@ struct Session {
             break;
         // Back from the background or from under the system's picker: the
         // window has a new surface (Android drops it meanwhile), which the
-        // swapchain takes over once it is there; draw for a moment until then.
+        // swapchain takes over at the first frame drawn once it is there;
+        // draw a while until then (a picker's return gave it back seconds
+        // later, and the launcher stayed black until touched).
         case SDL_EVENT_DID_ENTER_FOREGROUND:
-            redraw_until = seconds() + 2;
+            redraw_until = seconds() + 10;
             dirty = true;
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:

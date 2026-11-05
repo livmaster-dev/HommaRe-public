@@ -47,7 +47,7 @@ GAME_SUFFIXES = {".pak", ".h5u", ".h5m", ".h5c", ".h5s", ".xdb", ".dds", ".tga",
 # Pictures the app may carry: the repository's own files are allowed by content,
 # these generated ones (the icon made from icon.png) by name.
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".webp", ".heic", ".icns", ".car"}
-GENERATED_IMAGES = ("AppIcon", "Icon-", "Assets.car")
+GENERATED_IMAGES = ("AppIcon", "Icon-", "Assets.car", "ic_launcher")
 ART_NOTES = {"launcher-splash.jpg", "AppIcon.icns"}
 # AndroidX's own pictures in an APK's res/ (androidx.core's notification
 # backgrounds, which the native screens' Compose brings): the library's, not

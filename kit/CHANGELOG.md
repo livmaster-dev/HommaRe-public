@@ -167,6 +167,31 @@
   a keyboard goes to a native screen too. Android 16 used to put the whole
   game in the background on Back, and a key Back reached the game as AC_BACK.
   `RECOMP_TRACE_KEYS` prints the key events the host gets.
+- Android saves the game's settings going to the background, as iOS does
+  (`recomp_app_background`): RecompActivity.onPause asks the running game's
+  host (`setPauseSave`, `nativePauseSave`) and waits for its next frame
+  before SDL hears of the pause, since SDL's pause blocks the game's thread
+  inside the event pump that delivers it.
+- Vulkan on Android draws the 3D smaller and upscales it with Snapdragon
+  Game Super Resolution 1 (`third_party/sgsr`, BSD-3), as Metal does with
+  MetalFX: the screen-sized targets take `mods_render_fraction` of the
+  screen's rows, and at the scene's end one full-screen pass draws them into
+  a full-size image that takes the back buffer's place until it is
+  presented, so the interface after it is drawn at full size.
+  `RECOMP_VULKAN_UPSCALE=0` turns it off. The setting
+  `host.display/render_quality` (Auto, Native, Quality, Balanced,
+  Performance) is in the native launcher's Settings; Auto draws about 1200
+  rows, as on iOS.
+- The native launcher's Settings on Android export the saves and the
+  profiles' settings to a .zip the player places with the system's picker,
+  and import one back; a file an import replaces is kept in `Saves
+  replaced/<date>`. Only `.sav` and `.cfg` under `profile/` and `profiles/`
+  are taken. The launcher is drawn again for ten seconds after the app comes
+  back, so it is not left black when its surface returns late.
+- An Android app icon: build.py makes the launcher icon (each density and an
+  adaptive one) from the game's icon.
+- The touch form's interface mods take MobileOptions on Android too: the
+  game's Options screen does not offer resolutions a phone cannot have.
 
 ## Guest threads get the stack they ask for
 
