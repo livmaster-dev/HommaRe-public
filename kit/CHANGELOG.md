@@ -140,6 +140,19 @@
   address touched); on Android the system's crash reporter then takes over
   (debuggerd's handler, saved when ours went in), so a tombstone with the
   native stack goes with the run instead of a plain exit.
+- The control panel on Android (`platform_ui_control_panel`): the host
+  works out the cells, their grid and their place as iOS does (the same
+  measures, in dp, clear of the game's interface) and hands them to
+  RecompActivity, whose ControlPanelView draws the game's frame and buttons
+  from touch-ui/camera-panel/ (now staged with the APK's resources), folds
+  into its arrow, shows a command's name and keys on a hold and lets it be
+  dragged to another's place (order and folding kept per device). A press
+  comes back through the host that showed it (a game module's included) and
+  is pressed on its next turn. The native launcher's Settings gain Command
+  buttons (`host.touch/hotkeys`) and Touch: Cursor or Native
+  (`host.touch/native`), as the SwiftUI launcher's; the touch form's
+  interface mods take NativeTouchUI. `RECOMP_TRACE_KEYS` also prints what
+  the guest is handed of each key.
 - Logs on Android: the host's stdout and stderr go to a file as well as
   logcat (`<the app's files>/Logs/host-<start>.log`, the newest ten runs;
   past 32 MB a run keeps its start and its last part), written by the

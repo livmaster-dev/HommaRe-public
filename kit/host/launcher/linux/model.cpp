@@ -37,6 +37,11 @@ const char *const kGpuSkin = "homm5.perf/gpu_skin";
 const char *const kBattleCells = "host.touch/battle_cells";
 const char *const kPhoneInterface = "host.ui/phone_interface";
 const char *const kNativeMenus = "host.ui/native_menus";
+// The control panel's commands beside the camera (1, the default) or not, and
+// native touch (1: a finger's gestures go to the game at their point; 0, the
+// default: the cursor the fingers move), as the SwiftUI launcher stores them.
+const char *const kCommandPanel = "host.touch/hotkeys";
+const char *const kNativeTouch = "host.touch/native";
 
 // The startup videos (video/intro.xml, and intro_a1.xml for the expansions)
 // are lists the game plays in turn. An empty list in the profile, which
@@ -211,6 +216,8 @@ Model::Model(Config config, const std::string &modules, const std::string &known
     battle_cells_ = setting(kBattleCells, 1) != 0;
     phone_interface_ = setting(kPhoneInterface, 1);
     native_menus_ = setting(kNativeMenus, 2) == 1;
+    command_panel_ = setting(kCommandPanel, 1) != 0;
+    native_touch_ = setting(kNativeTouch, 0) != 0;
     // RECOMP_LAUNCHER_PICK=<game id>: an unattended run's choice.
     const std::string picked = env("RECOMP_LAUNCHER_PICK");
     const std::string last = picked.empty() ? last_game_ : picked;
@@ -543,6 +550,16 @@ void Model::set_battle_cells(bool on) {
 void Model::set_native_menus(bool on) {
     if (store(kNativeMenus, on ? 1 : 2))
         native_menus_ = on;
+}
+
+void Model::set_command_panel(bool on) {
+    if (store(kCommandPanel, on ? 1 : 0))
+        command_panel_ = on;
+}
+
+void Model::set_native_touch(bool on) {
+    if (store(kNativeTouch, on ? 1 : 0))
+        native_touch_ = on;
 }
 
 void Model::set_phone_interface(int value) {

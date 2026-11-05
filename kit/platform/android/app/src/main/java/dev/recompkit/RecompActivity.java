@@ -818,6 +818,89 @@ public class RecompActivity extends SDLActivity {
             Logs.share(a);
     }
 
+    // ---- the control panel (ControlPanelView) ---------------------------------
+
+    private static ControlPanelView sPanel;
+    private static ControlPanelView.Art sPanelArt;
+    private static boolean sPanelArtLooked;
+    private static String sPanelDoc = "";
+
+    /** The host's press function for the panel up (the app's or a game module's). */
+    private static volatile long sPanelPress;
+
+    static native void nativePanelPress(long fn, int step, String id);
+
+    /** A press on the panel: a RECOMP_CAMERA_* step, or 0 and a command's id. */
+    static void panelPress(int step, String id) {
+        long fn = sPanelPress;
+        if (fn != 0)
+            nativePanelPress(fn, step, id);
+    }
+
+    /**
+     * The control panel (host/sdl/platform_ui_desktop.cpp
+     * platform_ui_control_panel): `json` its cells and place, "" to hide it.
+     * Built anew when they change; its order and folding are kept here.
+     */
+    public static void controlPanel(String json, long press) {
+        final RecompActivity a = sActivity;
+        if (a == null)
+            return;
+        if (press != 0)
+            sPanelPress = press;
+        a.runOnUiThread(() -> a.showPanel(json));
+    }
+
+    public static void controlPanelActive(String ids) {
+        final RecompActivity a = sActivity;
+        if (a == null)
+            return;
+        a.runOnUiThread(() -> {
+            if (sPanel != null)
+                sPanel.setActive(ids);
+        });
+    }
+
+    private void showPanel(String json) {
+        sPanelDoc = json == null ? "" : json;
+        final ControlPanelView old = sPanel;
+        sPanel = null;
+        if (old != null)
+            old.animate().alpha(0).setDuration(180).withEndAction(() -> {
+                if (old.getParent() != null)
+                    ((android.view.ViewGroup) old.getParent()).removeView(old);
+            }).start();
+        if (sPanelDoc.isEmpty() || mLayout == null)
+            return;
+        if (!sPanelArtLooked) {
+            sPanelArtLooked = true;
+            File files = getExternalFilesDir(null);
+            if (files != null)
+                sPanelArt = ControlPanelView.Art.load(new File(files, "touch-ui/camera-panel"));
+        }
+        if (sPanelArt == null)
+            return;
+        try {
+            org.json.JSONObject doc = new org.json.JSONObject(sPanelDoc);
+            ControlPanelView v = new ControlPanelView(this, sPanelArt, doc,
+                getSharedPreferences("control-panel", MODE_PRIVATE), () -> showPanel(sPanelDoc));
+            final float dp = getResources().getDisplayMetrics().density;
+            android.widget.RelativeLayout.LayoutParams lp =
+                new android.widget.RelativeLayout.LayoutParams(v.widthPx(), v.heightPx());
+            lp.leftMargin = Math.round((float) doc.optDouble("x") * dp);
+            lp.topMargin = Math.round((float) doc.optDouble("y") * dp);
+            // Right over the game's picture, under a native screen.
+            int at = mSurface != null ? mLayout.indexOfChild(mSurface) + 1 : 0;
+            mLayout.addView(v, Math.max(0, Math.min(at, mLayout.getChildCount())), lp);
+            v.setAlpha(old != null ? 1 : 0);
+            if (old == null)
+                v.animate().alpha(1).setDuration(180).start();
+            sPanel = v;
+        } catch (Exception e) {
+            android.util.Log.e("recomp", "[panel] not built", e);
+        }
+    }
+
     /** The game's command function for the native screen up (platform_ui_native_screen). */
     private static volatile long sScreenCommand;
 

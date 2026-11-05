@@ -438,6 +438,10 @@ def android_write_resources(resources, cfg, launcher=True, symbols=None):
     if android is None:  # a bare config (the tests'), not one game_config.load read
         return resources
     game_dir = Path(cfg["dir"])
+    # The game's touch art (touch-ui/: the control panel's), as the iOS bundle
+    # carries it; RecompActivity draws the panel from it.
+    if (game_dir / "touch-ui").is_dir():
+        shutil.copytree(game_dir / "touch-ui", resources / "touch-ui", dirs_exist_ok=True)
     for folder, names in (("ui-mods", android["ui_mods"]), ("ui-mods-touch", android["touch_ui_mods"])):
         for name in names:
             dest = resources / folder / (name + ".recipe")

@@ -21,6 +21,10 @@
 #include "../present.h"
 #include "game_config.h"
 #include <android/log.h>
+#include "../controls/json.h"
+#include <mutex>
+#include <fstream>
+#include <iterator>
 #include <fcntl.h>
 #include <filesystem>
 #include <time.h>
@@ -340,8 +344,322 @@ bool platform_ui_handle_lifecycle(const SDL_Event &event) {
     return false;
 }
 
-void platform_ui_control_panel(SDL_Window *, const ControlPanel &, void (*)(int),
-                               void (*)(const char *)) {}
+#ifdef __ANDROID__
+// ---- the control panel (RecompActivity.controlPanel, ControlPanelView) ----
+// As on iOS (platform_ui_ios.mm RecompControlPanel): the camera's four
+// buttons over a 3D map and the commands the game's screen offers, in the
+// game's frame (touch-ui/camera-panel/, layout.json), placed clear of the
+// game's interface. Here the cells, their grid and their place are worked out
+// (in dp, the panel's sizes being iOS's points); the view, the player's order
+// of the commands and the folded state are the activity's. A press comes back
+// on the activity's thread and waits for the host's next turn.
+namespace {
+
+struct PanelArt {
+    bool ok = false;
+    double frame_x = 0, frame_y = 0, rot_cx = 0, rot_cy = 0, rot_r = 0, zoom_r = 0;
+};
+
+struct PanelCommand {
+    std::string id, label, brief, keys, kind, symbol;
+};
+
+struct PanelRect {
+    double x = 0, y = 0, w = 0, h = 0;
+};
+
+PanelArt panel_art() {
+    static PanelArt art;
+    static bool looked = false;
+    if (looked)
+        return art;
+    looked = true;
+    const char *files = SDL_GetAndroidExternalStoragePath();
+    if (!files)
+        return art;
+    std::ifstream in(std::string(files) + "/touch-ui/camera-panel/layout.json", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    controls::Json doc;
+    std::string error;
+    if (text.empty() || !controls::json_parse(text, &doc, &error))
+        return art;
+    const controls::Json *sprites = doc.get("sprites");
+    const controls::Json *frame = sprites ? sprites->get("frame") : nullptr;
+    const controls::Json *rot = sprites ? sprites->get("btn-rotate-left") : nullptr;
+    const controls::Json *zoom = sprites ? sprites->get("btn-zoom-in") : nullptr;
+    const controls::Json *center = rot ? rot->get("center") : nullptr;
+    if (!frame || !rot || !zoom || !center || center->a.size() != 2)
+        return art;
+    art.frame_x = frame->num("x", 0);
+    art.frame_y = frame->num("y", 0);
+    art.rot_cx = center->a[0].n;
+    art.rot_cy = center->a[1].n;
+    art.rot_r = rot->num("radius", 0);
+    art.zoom_r = zoom->num("radius", 0);
+    art.ok = art.zoom_r > 0;
+    return art;
+}
+
+// The panel's measures in dp, as iOS's camera_button_pt, cell_pt and
+// frame_margins_px have them.
+double button_dp(bool phone) {
+    return phone ? 44 : 64;
+}
+void cell_dp(bool phone, double *w, double *h) {
+    const double d = button_dp(phone);
+    *w = d + (phone ? 16 : 24);
+    *h = d + 3 + (phone ? 24 : 30);
+}
+void panel_size(const PanelArt &art, bool phone, int cols, int rows, double *w, double *h) {
+    const double s = button_dp(phone) / (2 * art.zoom_r);
+    const double left = art.rot_cx - art.rot_r - art.frame_x, top = art.rot_cy - art.rot_r - art.frame_y;
+    double cw, ch;
+    cell_dp(phone, &cw, &ch);
+    *w = cols * cw + 2 * left * s;
+    *h = rows * ch + (2 * top + 40) * s;
+}
+
+// iOS's place_panel: a grid of `count` cells inside `safe`, clear of the
+// game's interface (`busy`), nearest the panel's corner (a phone's top left,
+// by the camera housing; a larger screen's top right).
+PanelRect place_panel(const PanelArt &art, bool phone, int count, const PanelRect &safe,
+                 const std::vector<PanelRect> &busy, int *cols_out) {
+    PanelRect best;
+    double best_score = 1e300;
+    *cols_out = std::max(count, 1);
+    const double step = 6, gap = 4;
+    for (int rows = 1; rows <= std::max(count, 1); ++rows) {
+        const int cols = (std::max(count, 1) + rows - 1) / rows;
+        if ((cols - 1) * rows >= count && rows > 1)
+            continue;
+        double w, h;
+        panel_size(art, phone, cols, rows, &w, &h);
+        if (w > safe.w || h > safe.h)
+            continue;
+        for (double y = safe.y; y + h <= safe.y + safe.h; y += step) {
+            if (best_score < 1000 && y - safe.y > best_score)
+                break;
+            for (double i = 0; i + w <= safe.w; i += step) {
+                const double x = phone ? safe.x + i : safe.x + safe.w - w - i;
+                double over = 0;
+                for (const PanelRect &b : busy) {
+                    const double l = std::max(x, b.x - gap), r = std::min(x + w, b.x + b.w + gap);
+                    const double t = std::max(y, b.y - gap), d = std::min(y + h, b.y + b.h + gap);
+                    if (r > l && d > t)
+                        over += (r - l) * (d - t);
+                }
+                const double score = over * 1000 + i + (y - safe.y) + rows * 0.5;
+                if (score < best_score) {
+                    best_score = score;
+                    best = {x, y, w, h};
+                    *cols_out = cols;
+                }
+                if (best_score < 1000 && i + (y - safe.y) > best_score)
+                    break;
+            }
+        }
+    }
+    return best;
+}
+
+void json_text(std::string &out, const std::string &s) {
+    out += '"';
+    for (const unsigned char c : s) {
+        if (c == '"' || c == '\\')
+            out += '\\', out += char(c);
+        else if (c < 0x20) {
+            char buf[8];
+            snprintf(buf, sizeof buf, "\\u%04x", c);
+            out += buf;
+        } else
+            out += char(c);
+    }
+    out += '"';
+}
+
+struct PanelState {
+    std::string commands; // the document last parsed
+    uint32_t generation = 0;
+    std::string screen;
+    std::vector<PanelCommand> all;
+    std::vector<PanelRect> busy; // fractions of the picture
+    std::string asked, sent, active;
+    bool shown = false;
+};
+PanelState g_panel;
+
+// Presses from the activity's thread, for the host's turn.
+std::mutex g_panel_presses_m;
+std::vector<std::pair<int, std::string>> g_panel_presses;
+
+// This copy's queue (a game module has its own host): the activity is handed
+// the function, as the native screens are.
+void panel_press(int step, const char *id) {
+    std::lock_guard<std::mutex> lock(g_panel_presses_m);
+    g_panel_presses.emplace_back(step, id ? id : "");
+}
+
+void panel_call(const char *method, const char *sig, const std::string &arg, bool with_press = false) {
+    static bool logged = false;
+    JNIEnv *env = haptics_env();
+    jclass cls = env ? haptics_activity_class(env) : nullptr;
+    if (!cls)
+        return;
+    jmethodID m = env->GetStaticMethodID(cls, method, sig);
+    if (jni_failed(env, "[panel] GetStaticMethodID failed", &logged) || !m)
+        return;
+    jstring s = env->NewStringUTF(arg.c_str());
+    if (with_press)
+        env->CallStaticVoidMethod(cls, m, s, jlong(reinterpret_cast<intptr_t>(&panel_press)));
+    else
+        env->CallStaticVoidMethod(cls, m, s);
+    env->DeleteLocalRef(s);
+    jni_failed(env, "[panel] call failed", &logged);
+}
+
+} // namespace
+
+// A press on the panel (ControlPanelView): `step` a RECOMP_CAMERA_* step, or
+// 0 and the command's id, to the queue of the host that showed the panel
+// (`fn`, its panel_press: the app's or a game module's).
+extern "C" JNIEXPORT void JNICALL Java_dev_recompkit_RecompActivity_nativePanelPress(JNIEnv *env, jclass,
+                                                                                     jlong fn, jint step,
+                                                                                     jstring id) {
+    auto press = reinterpret_cast<void (*)(int, const char *)>(static_cast<intptr_t>(fn));
+    if (!press)
+        return;
+    std::string text;
+    if (id) {
+        const char *c = env->GetStringUTFChars(id, nullptr);
+        text = c ? c : "";
+        if (c)
+            env->ReleaseStringUTFChars(id, c);
+    }
+    press(int(step), text.c_str());
+}
+#endif
+
+void platform_ui_control_panel(SDL_Window *window, const ControlPanel &want, void (*camera)(int),
+                               void (*command)(const char *)) {
+#ifdef __ANDROID__
+    PanelState &st = g_panel;
+    {
+        std::vector<std::pair<int, std::string>> presses;
+        {
+            std::lock_guard<std::mutex> lock(g_panel_presses_m);
+            presses.swap(g_panel_presses);
+        }
+        for (const auto &p : presses)
+            if (p.first && camera)
+                camera(p.first);
+            else if (!p.first && command)
+                command(p.second.c_str());
+    }
+    const PanelArt art = panel_art();
+    const char *commands_now = want.commands ? want.commands : "";
+    if (want.generation != st.generation || st.commands != commands_now) {
+        st.commands = commands_now;
+        st.generation = want.generation;
+        st.asked.clear();
+        st.all.clear();
+        st.busy.clear();
+        st.screen.clear();
+        controls::Json doc;
+        std::string error;
+        if (!st.commands.empty() && controls::json_parse(st.commands, &doc, &error)) {
+            st.screen = doc.str("screen", "");
+            if (const controls::Json *busy = doc.get("busy"))
+                for (const controls::Json &r : busy->a)
+                    if (r.a.size() == 4)
+                        st.busy.push_back({r.a[0].n, r.a[1].n, r.a[2].n - r.a[0].n, r.a[3].n - r.a[1].n});
+            if (const controls::Json *list = doc.get("commands"))
+                for (const controls::Json &c : list->a) {
+                    PanelCommand pc;
+                    pc.id = c.str("id", "");
+                    if (pc.id.empty())
+                        continue;
+                    pc.label = c.str("label", pc.id.c_str());
+                    pc.brief = c.str("short", "");
+                    pc.keys = c.str("keys", "");
+                    pc.kind = c.str("kind", "tap");
+                    pc.symbol = c.str("symbol", "");
+                    st.all.push_back(pc);
+                }
+        }
+    }
+    // Window pixels to dp (iOS's points).
+    float density = window ? SDL_GetWindowDisplayScale(window) : 1.0f;
+    if (!(density >= 1.0f))
+        density = 1.0f;
+    int ww = 0, wh = 0;
+    if (window)
+        SDL_GetWindowSize(window, &ww, &wh);
+    SDL_Rect safe_px{0, 0, ww, wh};
+    if (window)
+        SDL_GetWindowSafeArea(window, &safe_px);
+    const PanelRect safe{safe_px.x / density + 6, safe_px.y / density + 6, safe_px.w / density - 12,
+                    safe_px.h / density - 12};
+    const PanelRect pic = want.pic_w > 0 ? PanelRect{want.pic_x / density, want.pic_y / density, want.pic_w / density,
+                                           want.pic_h / density}
+                                    : PanelRect{0, 0, ww / density, wh / density};
+    char asked[160];
+    snprintf(asked, sizeof asked, "%d%d %.1f,%.1f,%.1f,%.1f %.1f,%.1f,%.1f,%.1f", want.phone ? 1 : 0,
+             want.camera ? 1 : 0, safe.x, safe.y, safe.w, safe.h, pic.x, pic.y, pic.w, pic.h);
+    const bool visible = art.ok && (want.camera || !st.all.empty());
+    if (st.asked != asked) {
+        st.asked = asked;
+        std::string doc = "{";
+        if (visible) {
+            std::vector<PanelRect> busy;
+            for (const PanelRect &f : st.busy)
+                busy.push_back({pic.x + f.x * pic.w, pic.y + f.y * pic.h, f.w * pic.w, f.h * pic.h});
+            const int cells = (want.camera ? 4 : 0) + int(st.all.size());
+            int cols = 1;
+            const PanelRect place = place_panel(art, want.phone, cells, safe, busy, &cols);
+            char head[200];
+            snprintf(head, sizeof head, "\"phone\":%s,\"camera\":%s,\"cols\":%d,\"x\":%.1f,\"y\":%.1f,\"screen\":",
+                     want.phone ? "true" : "false", want.camera ? "true" : "false", cols, place.x, place.y);
+            doc += head;
+            json_text(doc, st.screen);
+            doc += ",\"commands\":[";
+            for (size_t i = 0; i < st.all.size(); ++i) {
+                const PanelCommand &c = st.all[i];
+                doc += i ? ",{\"id\":" : "{\"id\":";
+                json_text(doc, c.id);
+                doc += ",\"label\":";
+                json_text(doc, c.label);
+                doc += ",\"short\":";
+                json_text(doc, c.brief);
+                doc += ",\"keys\":";
+                json_text(doc, c.keys);
+                doc += ",\"symbol\":";
+                json_text(doc, c.symbol);
+                doc += "}";
+            }
+            doc += "]";
+            static const bool trace = getenv("RECOMP_TRACE_HOTKEYS") != nullptr;
+            if (trace)
+                fprintf(stderr, "[panel] placed: %d cells, %d columns at %.0f,%.0f dp, %zu busy\n", cells,
+                        cols, place.x, place.y, busy.size());
+        }
+        doc += "}";
+        // The same cells in the same place (another picture of the same
+        // screen): the view stays.
+        if (doc != st.sent) {
+            st.sent = doc;
+            panel_call("controlPanel", "(Ljava/lang/String;J)V", visible ? doc : std::string(), true);
+            st.active.clear();
+        }
+    }
+    const std::string active = want.active ? want.active : "";
+    if (visible && active != st.active) {
+        st.active = active;
+        panel_call("controlPanelActive", "(Ljava/lang/String;)V", active);
+    }
+#else
+    (void)window, (void)want, (void)camera, (void)command;
+#endif
+}
 void platform_ui_split_ring(SDL_Window *, bool visible, double x, double y, double progress) {
 #ifdef __ANDROID__
     // RecompActivity.splitRing draws it (SplitRingView), as RecompSplitRing

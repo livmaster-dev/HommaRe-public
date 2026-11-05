@@ -152,6 +152,16 @@ class Model {
         return native_menus_;
     }
     void set_native_menus(bool on);
+    // host.touch/hotkeys: the game's commands on the control panel.
+    bool command_panel() const {
+        return command_panel_;
+    }
+    void set_command_panel(bool on);
+    // host.touch/native: a finger's gestures handed to the game at their point.
+    bool native_touch() const {
+        return native_touch_;
+    }
+    void set_native_touch(bool on);
     void set_battle_cells(bool on);
     void set_phone_interface(int value);
     void set_frame_limit(int value);
@@ -262,6 +272,7 @@ class Model {
     int frame_limit_ = 2, energy_saver_ = 0, idle_frames_ = 0, ui_bounds_ = 0;
     bool gpu_skin_ = true, skip_intro_ = false;
     bool touch_ = false, battle_cells_ = true, native_menus_ = false;
+    bool command_panel_ = true, native_touch_ = false;
     int phone_interface_ = 1;
 
     // launcher.json: the remembered folders and the last game.

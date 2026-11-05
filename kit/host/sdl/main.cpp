@@ -905,7 +905,12 @@ void apply_key(uint16_t key, bool down, uint32_t character, uint32_t flags) {
     // a modifier held across a focus change can be noticed. A diff, so it
     // emits nothing when the state already agrees.
     host_gate_sync_modifiers(flags);
-    host_key_event(key, down, character);
+    const bool consumed = host_key_event(key, down, character);
+    // RECOMP_TRACE_KEYS: what the guest is handed of each key.
+    static const bool trace_keys = recomp_env("TRACE_KEYS") != nullptr;
+    if (trace_keys)
+        fprintf(stderr, "[host] key %#x %s to the guest%s (vk %#x dik %#x)\n", key, down ? "down" : "up",
+                consumed ? ": consumed by the host" : "", host_vk_from_mac(key), host_dik_from_mac(key));
 }
 
 // A modifier key is an ordinary key event to SDL; the host diffs modifier
