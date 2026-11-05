@@ -521,6 +521,18 @@
    "pl": "Przyciski kamery",
    "zh-Hans": "镜头按钮"
   },
+  "commandPanel": {
+   "en": "Command buttons",
+   "ru": "Кнопки команд",
+   "cs": "Tlačítka příkazů",
+   "de": "Befehlstasten",
+   "es": "Botones de órdenes",
+   "fr": "Boutons de commandes",
+   "it": "Pulsanti comandi",
+   "hu": "Parancsgombok",
+   "pl": "Przyciski poleceń",
+   "zh-Hans": "命令按钮"
+  },
   "battleCells": {
    "en": "Touch-friendly battle",
    "ru": "Сенсорный бой",
@@ -532,6 +544,42 @@
    "hu": "Érintőbarát csata",
    "pl": "Dotykowa bitwa",
    "zh-Hans": "触屏友好战斗"
+  },
+  "touchMode": {
+   "en": "Touch",
+   "ru": "Касания",
+   "cs": "Dotyk",
+   "de": "Berührung",
+   "es": "Táctil",
+   "fr": "Tactile",
+   "it": "Tocco",
+   "hu": "Érintés",
+   "pl": "Dotyk",
+   "zh-Hans": "触控"
+  },
+  "touchNative": {
+   "en": "Native",
+   "ru": "Нативные",
+   "cs": "Nativní",
+   "de": "Nativ",
+   "es": "Nativo",
+   "fr": "Natif",
+   "it": "Nativo",
+   "hu": "Natív",
+   "pl": "Natywny",
+   "zh-Hans": "原生"
+  },
+  "touchCursor": {
+   "en": "Cursor",
+   "ru": "Курсор",
+   "cs": "Kurzor",
+   "de": "Mauszeiger",
+   "es": "Cursor",
+   "fr": "Curseur",
+   "it": "Cursore",
+   "hu": "Kurzor",
+   "pl": "Kursor",
+   "zh-Hans": "光标"
   },
   "hideButtons": {
    "en": "Hide",

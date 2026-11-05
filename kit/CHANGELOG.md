@@ -1,5 +1,66 @@
 # Changelog
 
+## iOS control panel: the game's commands beside the camera
+
+- A new seam, `recomp_hotkeys_state(buf, cap, serial)` in
+  `runtime/native_seam.h`: a game that answers it hands the host a JSON
+  document of the commands its screen offers now (id, label, keys, kind,
+  the key and modifiers as scancodes) and where its interface is ("busy",
+  fractions of the picture). The host takes a new screen or new commands
+  once they have kept 300 ms, a moved interface at once, and asks at most
+  every 15 ms, only on a touch screen.
+- iOS: the camera panel becomes `RecompControlPanel`
+  (`platform_ui_control_panel` replaces `platform_ui_camera_buttons`): the
+  camera's buttons and the commands, a stretchable frame from the panel's
+  art, a blue arrow that opens all of them as a grid with labels, hold and
+  drag to reorder (kept per screen in the defaults), placed clear of the
+  game's interface. Its placement is worked out only when its inputs
+  change. `RECOMP_HOTKEYS_SAMPLE=<file>` shows a document from the start.
+- `TouchMapper::command_tap`, `command_latch` (a modifier held until the
+  click or gesture it was for has been let go, or pressed again),
+  `set_next_tap_right` and `command_reset` (another screen or other
+  commands); seven new tests.
+- `host_touch_haptic()`: a game asks for a light haptic tick from any
+  thread, given on the host's next turn. Native touch's press ring is gone
+  (`TouchMapper::press_ring`): a rest that brings up a card says so with the
+  tick; the ring is the stack split's only.
+- Recipes (`ui_mods`): format 3, `new64` (a whole file the port drew, in
+  base64) and `touch/` mods made only with native touch.
+- The setting `host.touch/hotkeys` (on by default on a touch screen), shown
+  in the launcher as "Command buttons" in its ten languages.
+- `platform_ui_ios.mm` is compiled with ARC on iOS too (the Xcode generator
+  ignored the language generator expression); an `#error` guards it.
+
+## Native touch: gestures handed to the game, no hidden cursor
+
+- A new seam, `recomp_touch_event(kind, phase, x, y, w, h, count)` in
+  `runtime/native_seam.h`: a game that answers it gets a finger's gestures
+  (down, tap with its count, press, drag, right tap, and "a mouse is back")
+  at their point, and acts on them itself. `host_touch_key` presses a key
+  for screens that wait for any key. Weak stubs answer "no", so a game
+  without it keeps the cursor model.
+- `TouchMapper::set_native`: one finger turns into those gestures instead of
+  a placed cursor and clicks; the camera, lists and two to four fingers are
+  as before. Nine new tests in `input_touch_tests`.
+- The host moves its cursor off the window while a finger is in charge
+  (`GetCursorPos` looks past the game), and a mouse, trackpad or Pencil
+  brings it back. A list follows a finger with an exact scroll at its point.
+- The setting `host.touch/native` (off by default; `RECOMP_TOUCH_NATIVE=0|1`
+  overrides it), shown in the launcher on iPad and iPhone as "Touch: Cursor /
+  Native" in its ten languages. `RECOMP_TOUCH_SCRIPT=<file>` plays scripted
+  fingers for runs without a screen.
+
+## Host code rounds to nearest wherever the guest reaches it
+
+- The host's tick (`boot_tick`), the scheduler's idle waiter and the turn's
+  housekeeping after the events (`after_events`) switch to round-to-nearest
+  and back: they are reached from translated code without an import, in the
+  guest's rounding mode (toward zero in Heroes V). The window's safe insets
+  came out one ulp apart on alternate turns, so every turn published a
+  change: a log line and a display generation each frame. On a foldable
+  iPhone (the Duo, a camera in a corner) that was 600 MB of log in two
+  minutes and a busy CPU at the main menu.
+
 ## Android and Chromebooks
 
 - `--target android` builds for `x86_64` and `arm64-v8a`, one CMake tree per

@@ -1035,8 +1035,14 @@ struct SkinSettings: View {
                             cell(L10n.cameraButtons) {
                                 choices([L10n.showVideos, L10n.hideButtons], model.cameraButtons ? 0 : 1, size: 20) { model.setCameraButtons($0 == 0) }
                             }
+                            cell(L10n.commandPanel) {
+                                choices([L10n.showVideos, L10n.hideButtons], model.commandPanel ? 0 : 1, size: 20) { model.setCommandPanel($0 == 0) }
+                            }
                             cell(L10n.battleCells) {
                                 choices([L10n.off, L10n.on], model.battleCells ? 1 : 0, size: 20) { model.setBattleCells($0 == 1) }
+                            }
+                            cell(L10n.touchMode) {
+                                choices([L10n.touchCursor, L10n.touchNative], model.nativeTouch ? 1 : 0, size: 20) { model.setNativeTouch($0 == 1) }
                             }
                             cell(L10n.silentMode) {
                                 choices([L10n.respect, L10n.ignore], model.ignoreSilentMode ? 1 : 0, size: 20) { model.setIgnoreSilentMode($0 == 1) }
@@ -1159,8 +1165,14 @@ struct SkinSettings: View {
             row(L10n.cameraButtons) {
                 choices([L10n.showVideos, L10n.hideButtons], model.cameraButtons ? 0 : 1) { model.setCameraButtons($0 == 0) }
             }
+            row(L10n.commandPanel) {
+                choices([L10n.showVideos, L10n.hideButtons], model.commandPanel ? 0 : 1) { model.setCommandPanel($0 == 0) }
+            }
             row(L10n.battleCells) {
                 choices([L10n.off, L10n.on], model.battleCells ? 1 : 0) { model.setBattleCells($0 == 1) }
+            }
+            row(L10n.touchMode) {
+                choices([L10n.touchCursor, L10n.touchNative], model.nativeTouch ? 1 : 0) { model.setNativeTouch($0 == 1) }
             }
             row(L10n.silentMode) {
                 choices([L10n.respect, L10n.ignore], model.ignoreSilentMode ? 1 : 0) { model.setIgnoreSilentMode($0 == 1) }

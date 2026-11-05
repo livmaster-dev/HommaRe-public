@@ -340,7 +340,8 @@ bool platform_ui_handle_lifecycle(const SDL_Event &event) {
     return false;
 }
 
-void platform_ui_camera_buttons(SDL_Window *, bool, bool, void (*)(int)) {}
+void platform_ui_control_panel(SDL_Window *, const ControlPanel &, void (*)(int),
+                               void (*)(const char *)) {}
 void platform_ui_split_ring(SDL_Window *, bool visible, double x, double y, double progress) {
 #ifdef __ANDROID__
     // RecompActivity.splitRing draws it (SplitRingView), as RecompSplitRing

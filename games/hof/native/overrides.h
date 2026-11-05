@@ -209,3 +209,23 @@ void homm5_tap_click(X86 *c);
 #define FN_0074c540 homm5_tap_click
 void homm5_tap_grid(X86 *c);
 #define FN_007f8bb0 homm5_tap_grid
+
+/* CCursor::GetEdgeScroll: native/touch_native.c answers (0,0) while native
+ * touch is in charge (the launcher's "Touch: native"). */
+void homm5_edge_scroll(X86 *c);
+#define FN_00727ad0 homm5_edge_scroll
+
+/* 007279d0 (CCursor::Update): while a finger's point is held, native/touch_native.c
+ * keeps the cursor there instead of at GetCursorPos (off the window on a
+ * touch), so the battle's cursor and damage hint are drawn at the point. */
+void homm5_cursor_update(X86 *c);
+#define FN_007279d0 homm5_cursor_update
+
+/* 007e9e60 / 007ea6e0: a two-level card's creator (NUI::CClickingTooltipCreator,
+ * CClickingCombatTooltipCreator) handing out its card's window (slot 0).
+ * native/touch_native.c notes the card a finger showed, so a tap on it shows the
+ * full card and a tap beside it closes it, and keeps it short after the lift. */
+void homm5_card_window(X86 *c);
+#define FN_007e9e60 homm5_card_window
+void homm5_card_window_combat(X86 *c);
+#define FN_007ea6e0 homm5_card_window_combat
