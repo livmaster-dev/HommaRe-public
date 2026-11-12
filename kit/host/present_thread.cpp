@@ -158,6 +158,9 @@ struct Service : std::enable_shared_from_this<Service> {
     std::thread worker;
     bool stop = false, fake = false, automatic = true, offscreen = false;
     bool duration_pacing = true;
+    // RECOMP_HOST_PRESENT_REPEATS=1: present the last image on every display
+    // tick, as before issue #62 (A/B only).
+    bool always_repeat = false;
     bool tick_pending = false, seal_pending = false;
     double last_link_tick = -1, window_started = -1;
     unsigned faults = 0, logged_faults = 0;
@@ -1038,6 +1041,16 @@ struct Service : std::enable_shared_from_this<Service> {
                     return;
                 if (!last_id)
                     return;
+                // A real display keeps its last image: present it again only
+                // when what is drawn over it changed (host_present_repeat_needed).
+                // Headless and test presenters keep their synthetic repeats.
+                if (!fake && !offscreen && !always_repeat &&
+                    !host_present_repeat_needed(
+                        ts - cached_sealed_ts,
+                        !cached || cached->w != rect.w || cached->h != rect.h,
+                        host_page_prompt_open() || prompt_on_screen,
+                        host_present_controls().wanted))
+                    return;
                 f = std::make_shared<Frame>();
                 f->repeat = true;
                 f->frame_id = last_id;
@@ -1318,6 +1331,7 @@ std::shared_ptr<Service> begin(bool fake, bool automatic, bool offscreen) {
         fprintf(stderr, "presenter: no GPU device installed; call host_present_set_device first\n");
         abort();
     }
+    s->always_repeat = recomp_env("HOST_PRESENT_REPEATS") != nullptr;
     if (const char *mode = recomp_env("HOST_PRESENT_PACING"))
         s->duration_pacing = strcmp(mode, "immediate") != 0;
     if (!fake)
@@ -2249,6 +2263,14 @@ extern "C" HostGameRect host_present_current_game_rect() {
     if (!s)
         return {0, 0, 0, 0};
     return Service::unpack_rect(s->published_rect.load(std::memory_order_relaxed));
+}
+
+int host_present_repeat_needed(double since_last_new_s, int size_changed, int prompt,
+                               int controls) {
+    // Longer than any frame limit's period: past it the game is loading or
+    // paused, and repeats keep overlays and the frame-time graph moving.
+    constexpr double kStalled = 0.25;
+    return size_changed || prompt || controls || !(since_last_new_s < kStalled);
 }
 
 void host_present_set_controls(const controls::ControlsView &view) {

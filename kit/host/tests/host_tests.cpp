@@ -6550,6 +6550,16 @@ static void test_repeat_counted_not_completed() {
     CHECK_EQ(host_present_unique_completed(), 1u);
     host_present_stop();
 }
+static void test_repeat_only_when_image_changes() {
+    // Issue #62: a 60 FPS limit on a 144 Hz display re-presented every
+    // refresh, and Metal's HUD read ~105 FPS. An unchanged image is not repeated.
+    CHECK(!host_present_repeat_needed(1.0 / 60, 0, 0, 0));
+    CHECK(!host_present_repeat_needed(1.0 / 30, 0, 0, 0));
+    CHECK(host_present_repeat_needed(1.0 / 60, 1, 0, 0)); // window resized
+    CHECK(host_present_repeat_needed(1.0 / 60, 0, 1, 0)); // host prompt
+    CHECK(host_present_repeat_needed(1.0 / 60, 0, 0, 1)); // touch controls
+    CHECK(host_present_repeat_needed(0.5, 0, 0, 0));      // loading: keep overlays live
+}
 static void test_frame_immutable_after_seal() {
     host_present_test_begin();
     uint8_t pixel[4] = {42, 0, 0, 255};
@@ -7746,6 +7756,7 @@ static void test_presentation_service() {
     test_presenter_menu_ui_and_movie_pixels();
     test_newest_sealed_wins_and_oldest_drops();
     test_repeat_counted_not_completed();
+    test_repeat_only_when_image_changes();
     test_frame_immutable_after_seal();
     test_release_after_completion_and_presentation();
     test_dropped_prefix_lifetime();
