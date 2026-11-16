@@ -278,6 +278,19 @@
   adaptive one) from the game's icon.
 - The touch form's interface mods take MobileOptions on Android too: the
   game's Options screen does not offer resolutions a phone cannot have.
+- The Android control panel on a larger screen (a tablet, an opened
+  foldable) is placed as iOS's now is: at the left right above the game's
+  bottom-left corner window, its buttons the size of the game's round ones
+  (the document's "button", sent on to ControlPanelView).
+  On a screen taller than 4:3 Hammers of Fate's interface reached the
+  panel measured in 768 rows from the top (native/phone_hud.c
+  picture_rows_k), so its bottom windows (the minimap, the dial) fell off
+  the picture and the panel did not see them.
+- The native screens' own words in Czech, Hungarian, Italian, Spanish and
+  Simplified Chinese on Android too (ScreenWords.kt made from
+  ScreenWords.swift).
+- The command panel leaves out the skill wheel where no native view draws it
+  (every platform but Apple's), instead of a button that does nothing.
 
 ## Guest threads get the stack they ask for
 

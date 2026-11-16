@@ -159,8 +159,11 @@ final class ControlPanelView extends View {
         screen = doc.optString("screen");
         final boolean camera = doc.optBoolean("camera");
         final float dp = context.getResources().getDisplayMetrics().density;
-        d = (phone ? 44 : 64) * dp;
-        final float cw = (phone ? 44 + 16 : 64 + 24) * dp, ch = (phone ? 44 + 3 + 24 : 64 + 3 + 30) * dp;
+        // A button's diameter in dp: the host's (a larger screen's buttons take
+        // the size of the game's round ones), as iOS's camera_button_pt.
+        final float bd = (float) doc.optDouble("button", phone ? 44 : 64), grow = phone ? 1 : bd / 64;
+        d = bd * dp;
+        final float cw = (bd + (phone ? 16 : 24 * grow)) * dp, ch = (bd + 3 + (phone ? 24 : 30 * grow)) * dp;
         s = d / (float) (2 * num(art.sprites.optJSONObject("btn-zoom-in"), "radius"));
         JSONObject fr = art.sprites.optJSONObject("frame"), rot = art.sprites.optJSONObject("btn-rotate-left");
         JSONArray rc = rot.optJSONArray("center");
@@ -175,7 +178,7 @@ final class ControlPanelView extends View {
         frameRect.set(0, 0, w, h);
         labelPaint.setColor(GOLD);
         labelPaint.setTypeface(Typeface.DEFAULT_BOLD);
-        labelPaint.setTextSize((phone ? 9.5f : 12f) * dp);
+        labelPaint.setTextSize((phone ? 9.5f : Math.max(9.5f, 12f * bd / 64)) * dp);
         labelPaint.setShadowLayer(1.5f * dp, 0, 1 * dp, Color.argb(217, 0, 0, 0));
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(3 * dp);

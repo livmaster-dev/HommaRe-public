@@ -2011,6 +2011,23 @@ void homm5_tooltip_move(X86 *c) { hud_tips(c, HOMM5_FN_TOOLTIP_MOVE); }
  * game's thread. */
 int homm5_window_shown(uint32_t win); /* native/phone_layout.c */
 
+#ifdef HOMM5_SCREEN_SPAN_Y
+void HOMM5_SCREEN_SPAN_Y(float *y, float *h);
+#endif
+/* The mappings give y in the interface's 768 rows from the screen's top; a
+ * screen taller than 4:3 (Hammers of Fate, native/hof_screen.c) has more of
+ * them, its roots stretched down it (native/ui_bounds.c): the factor from
+ * those to fractions of the whole picture. */
+static float picture_rows_k(void) {
+#ifdef HOMM5_SCREEN_SPAN_Y
+    float y, h;
+    HOMM5_SCREEN_SPAN_Y(&y, &h);
+    if (h > 768.5f)
+        return 768.0f / h;
+#endif
+    return 1.0f;
+}
+
 /* One root's children for homm5_hud_busy, from out[n] on; the new count. */
 static int busy_of(const Hud *h, int panels, float (*out)[4], int n, int cap) {
     const uint32_t win = h->root - ROOT_MAIN;
@@ -2032,7 +2049,7 @@ static int busy_of(const Hud *h, int panels, float (*out)[4], int n, int cap) {
             panels && panel_of(h, child, &pn, 0) ? panel_mapping(h, &pn) : hud_mapping(h);
         if (!(m.vw > 0.0f) || !(m.vh > 0.0f))
             continue;
-        const float sx = m.rw / m.vw / h->plain.rw, sy = m.rh / m.vh / h->plain.rh;
+        const float sx = m.rw / m.vw / h->plain.rw, sy = m.rh / m.vh / h->plain.rh * picture_rows_k();
         float q[4] = {(r[0] - m.ox) * sx, (r[1] - m.oy) * sy, (r[2] - m.ox) * sx,
                       (r[3] - m.oy) * sy};
         int finite = 1;
@@ -2114,7 +2131,7 @@ int homm5_hud_window_frac(uint32_t win, float q[4]) {
         const Mapping m = panel_of(h, top, &pn, 0) ? panel_mapping(h, &pn) : hud_mapping(h);
         if (!(m.vw > 0.0f) || !(m.vh > 0.0f))
             return 0;
-        const float sx = m.rw / m.vw / h->plain.rw, sy = m.rh / m.vh / h->plain.rh;
+        const float sx = m.rw / m.vw / h->plain.rw, sy = m.rh / m.vh / h->plain.rh * picture_rows_k();
         q[0] = (r[0] - m.ox) * sx;
         q[1] = (r[1] - m.oy) * sy;
         q[2] = (r[2] - m.ox) * sx;
@@ -2136,7 +2153,7 @@ int homm5_hud_window_frac(uint32_t win, float q[4]) {
         !(plain.plain.vh > 0.0f))
         return 0;
     const Mapping m = hud_mapping(&plain);
-    const float sx = 1.0f / m.vw, sy = 1.0f / m.vh;
+    const float sx = 1.0f / m.vw, sy = picture_rows_k() / m.vh;
     q[0] = (r[0] - m.ox) * sx;
     q[1] = (r[1] - m.oy) * sy;
     q[2] = (r[2] - m.ox) * sx;

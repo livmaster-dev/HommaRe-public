@@ -444,14 +444,16 @@ PanelArt panel_art() {
 }
 
 // The panel's measures in dp, as iOS's camera_button_pt, cell_pt and
-// frame_margins_px have them.
+// frame_margins_px have them: a phone's buttons 44 dp; a larger screen's the
+// game's own round ones' (the document's "button"), else 64.
+double g_large_button_dp = 64;
 double button_dp(bool phone) {
-    return phone ? 44 : 64;
+    return phone ? 44 : g_large_button_dp;
 }
 void cell_dp(bool phone, double *w, double *h) {
-    const double d = button_dp(phone);
-    *w = d + (phone ? 16 : 24);
-    *h = d + 3 + (phone ? 24 : 30);
+    const double d = button_dp(phone), k = phone ? 1 : d / 64;
+    *w = d + (phone ? 16 : 24 * k);
+    *h = d + 3 + (phone ? 24 : 30 * k);
 }
 void panel_size(const PanelArt &art, bool phone, int cols, int rows, double *w, double *h) {
     const double s = button_dp(phone) / (2 * art.zoom_r);
@@ -463,8 +465,8 @@ void panel_size(const PanelArt &art, bool phone, int cols, int rows, double *w, 
 }
 
 // iOS's place_panel: a grid of `count` cells inside `safe`, clear of the
-// game's interface (`busy`), nearest the panel's corner (a phone's top left,
-// by the camera housing; a larger screen's top right).
+// game's interface (`busy`), nearest the top left (a phone's camera housing's
+// side; on a larger screen where place_over_corner finds no room).
 PanelRect place_panel(const PanelArt &art, bool phone, int count, const PanelRect &safe,
                  const std::vector<PanelRect> &busy, int *cols_out) {
     PanelRect best;
@@ -483,7 +485,7 @@ PanelRect place_panel(const PanelArt &art, bool phone, int count, const PanelRec
             if (best_score < 1000 && y - safe.y > best_score)
                 break;
             for (double i = 0; i + w <= safe.w; i += step) {
-                const double x = phone ? safe.x + i : safe.x + safe.w - w - i;
+                const double x = safe.x + i;
                 double over = 0;
                 for (const PanelRect &b : busy) {
                     const double l = std::max(x, b.x - gap), r = std::min(x + w, b.x + b.w + gap);
@@ -500,6 +502,59 @@ PanelRect place_panel(const PanelArt &art, bool phone, int count, const PanelRec
                 if (best_score < 1000 && i + (y - safe.y) > best_score)
                     break;
             }
+        }
+    }
+    return best;
+}
+
+// iOS's place_over_corner, on a larger screen: at the left, right above what
+// the game keeps in the picture's bottom-left corner (the map's minimap, a
+// battle's hero portrait), a grid two buttons wide growing up from there, as
+// far in from the edge as a battle's portrait stands. ok false where there is
+// no such window or no grid fits above it.
+PanelRect place_over_corner(const PanelArt &art, int count, const PanelRect &safe, const PanelRect &pic,
+                            const std::vector<PanelRect> &busy, int *cols_out, bool *ok) {
+    *ok = false;
+    const PanelRect *anchor = nullptr;
+    for (const PanelRect &r : busy) {
+        if (r.x > pic.x + pic.w * 0.12 || r.y + r.h < pic.y + pic.h * 0.85)
+            continue; // not in the corner
+        if (!anchor || r.w * r.h > anchor->w * anchor->h)
+            anchor = &r; // the corner's largest: the minimap, not its small buttons
+    }
+    if (!anchor)
+        return {};
+    const double gap = 4;
+    const double x = std::max(std::max(safe.x, anchor->x), pic.x + pic.w * 0.02);
+    const double bottom = std::min(anchor->y - gap, safe.y + safe.h);
+    PanelRect best;
+    double best_score = 1e300;
+    const int n = std::max(count, 1);
+    for (int cols = std::min(2, n); cols <= n; ++cols) {
+        const int rows = (n + cols - 1) / cols;
+        if (cols > 2 && (rows - 1) * cols >= n)
+            continue; // the same rows as fewer columns give
+        double w, h;
+        panel_size(art, false, cols, rows, &w, &h);
+        if (x + w > safe.x + safe.w || bottom - h < safe.y)
+            continue;
+        const PanelRect r{x, bottom - h, w, h};
+        double over = 0;
+        for (const PanelRect &b : busy) {
+            if (b.w < pic.w * 0.04 || b.h < pic.h * 0.04)
+                continue; // smaller than a button: a battle's stack counter, which moves
+            const double l = std::max(r.x, b.x - gap), rr = std::min(r.x + r.w, b.x + b.w + gap);
+            const double t = std::max(r.y, b.y - gap), d = std::min(r.y + r.h, b.y + b.h + gap);
+            if (rr > l && d > t)
+                over += (rr - l) * (d - t);
+        }
+        // Clear beats any overlap; then two columns, else the fewest more.
+        const double score = over * 1000 + cols;
+        if (score < best_score) {
+            best_score = score;
+            best = r;
+            *cols_out = cols;
+            *ok = true;
         }
     }
     return best;
@@ -526,6 +581,7 @@ struct PanelState {
     std::string screen;
     std::vector<PanelCommand> all;
     std::vector<PanelRect> busy; // fractions of the picture
+    double button_w = 0;         // the game's round button: a fraction of the picture's width
     std::string asked, sent, active;
     bool shown = false;
 };
@@ -611,6 +667,10 @@ void platform_ui_control_panel(SDL_Window *window, const ControlPanel &want, voi
         std::string error;
         if (!st.commands.empty() && controls::json_parse(st.commands, &doc, &error)) {
             st.screen = doc.str("screen", "");
+            // The game's round button keeps its size while its dial is away
+            // (a dialog over the map): the last one seen stays.
+            if (const controls::Json *b = doc.get("button"); b && b->a.size() == 2 && b->a[0].n > 0)
+                st.button_w = b->a[0].n;
             if (const controls::Json *busy = doc.get("busy"))
                 for (const controls::Json &r : busy->a)
                     if (r.a.size() == 4)
@@ -657,11 +717,22 @@ void platform_ui_control_panel(SDL_Window *window, const ControlPanel &want, voi
             for (const PanelRect &f : st.busy)
                 busy.push_back({pic.x + f.x * pic.w, pic.y + f.y * pic.h, f.w * pic.w, f.h * pic.h});
             const int cells = (want.camera ? 4 : 0) + int(st.all.size());
+            // On a larger screen the game's interface is its own (not the
+            // phone's rows): the panel's buttons as large as its round ones.
+            if (!want.phone)
+                g_large_button_dp = st.button_w > 0 ? std::min(72.0, std::max(40.0, st.button_w * pic.w)) : 64;
             int cols = 1;
-            const PanelRect place = place_panel(art, want.phone, cells, safe, busy, &cols);
-            char head[200];
-            snprintf(head, sizeof head, "\"phone\":%s,\"camera\":%s,\"cols\":%d,\"x\":%.1f,\"y\":%.1f,\"screen\":",
-                     want.phone ? "true" : "false", want.camera ? "true" : "false", cols, place.x, place.y);
+            bool corner = false;
+            PanelRect place;
+            if (!want.phone)
+                place = place_over_corner(art, cells, safe, pic, busy, &cols, &corner);
+            if (!corner)
+                place = place_panel(art, want.phone, cells, safe, busy, &cols);
+            char head[240];
+            snprintf(head, sizeof head,
+                     "\"phone\":%s,\"camera\":%s,\"cols\":%d,\"x\":%.1f,\"y\":%.1f,\"button\":%.1f,\"screen\":",
+                     want.phone ? "true" : "false", want.camera ? "true" : "false", cols, place.x, place.y,
+                     button_dp(want.phone));
             doc += head;
             json_text(doc, st.screen);
             doc += ",\"commands\":[";
@@ -682,8 +753,8 @@ void platform_ui_control_panel(SDL_Window *window, const ControlPanel &want, voi
             doc += "]";
             static const bool trace = getenv("RECOMP_TRACE_HOTKEYS") != nullptr;
             if (trace)
-                fprintf(stderr, "[panel] placed: %d cells, %d columns at %.0f,%.0f dp, %zu busy\n", cells,
-                        cols, place.x, place.y, busy.size());
+                fprintf(stderr, "[panel] placed: %d cells, %d columns at %.0f,%.0f dp, buttons %.0f dp, %zu busy\n",
+                        cells, cols, place.x, place.y, button_dp(want.phone), busy.size());
         }
         doc += "}";
         // The same cells in the same place (another picture of the same
