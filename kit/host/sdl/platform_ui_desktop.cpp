@@ -731,7 +731,9 @@ void platform_ui_split_ring(SDL_Window *, bool visible, double x, double y, doub
 #endif
 }
 void platform_ui_hand_over_lifecycle() {}
+void platform_ui_window_closing(SDL_Window *) {}
 
+#if !defined(__APPLE__) // the Mac's: sdl/native_screen_mac.mm
 void platform_ui_native_screen(SDL_Window *, const char *state, void (*command)(const char *)) {
 #ifdef __ANDROID__
     // The game's screens drawn natively (native-screens/android in the game's
@@ -771,6 +773,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_recompkit_RecompActivity_nativeScreen
         env->ReleaseStringUTFChars(json, c);
     }
 }
+#endif
 #endif
 
 #if defined(__APPLE__)

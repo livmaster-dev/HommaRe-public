@@ -114,9 +114,11 @@ struct ControlPanel {
 };
 // A camera button calls `camera` with a RECOMP_CAMERA_* step, a command
 // `command` with its id. Call it every turn: it only acts on a change; another
-// `phone` builds it again at the other size. iOS: a framed column of round
-// buttons at the top right (a phone's: at the left, by the camera housing),
-// which take their touches themselves. Desktop and Android: nothing.
+// `phone` builds it again at the other size. iOS: a framed grid of round
+// buttons at the left: a phone's at the top, by the camera housing; a larger
+// screen's right above the game's bottom-left corner window (the minimap, a
+// battle's hero portrait), its buttons the size of the game's round ones.
+// They take their touches themselves. Desktop and Android: nothing.
 void platform_ui_control_panel(SDL_Window *window, const ControlPanel &panel,
                                void (*camera)(int step), void (*command)(const char *id));
 
@@ -132,6 +134,14 @@ void platform_ui_split_ring(SDL_Window *window, bool visible, double x, double y
 // leaves the app's lifecycle events (background, foreground) to it. iOS only;
 // elsewhere nothing.
 void platform_ui_hand_over_lifecycle();
+
+// The window is about to be destroyed (the multi-game app's launcher window,
+// before a game module opens its own). iOS: its SDL view controller stops
+// listening for the keyboard. Something in UIKit can keep that controller
+// alive past SDL_DestroyWindow, and it then answered the next keyboard
+// notification (the app going inactive hides the keyboard) by reading the
+// freed window. Elsewhere nothing.
+void platform_ui_window_closing(SDL_Window *window);
 
 // The host's side of the lifecycle (main.cpp): the app is in the foreground
 // and active (1) or inactive or away (0). The iOS layer reports it from its

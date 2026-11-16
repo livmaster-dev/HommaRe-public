@@ -4,6 +4,73 @@ What changed for players in each release of HommaRe. The builds are in
 [Releases](../../releases); the recompilation kit underneath keeps its own notes in
 [kit/CHANGELOG.md](kit/CHANGELOG.md).
 
+## 0.1-playable-457 (2026-11-12)
+
+- **The launcher's settings fit their page on an opened foldable iPhone:** the list had
+  outgrown the page there, with the language row drawn above it and the iCloud folder
+  and *Done* under it. The settings now scroll inside the page; the title and *Done*
+  stay in place.
+
+## 0.1-playable-454 (2026-11-11)
+
+- **The Czech, Italian and Spanish GOG releases:** the launcher installs them from
+  GOG.com or from GOG's offline installers and checks every file, as it does the other
+  languages. The menus, the skill wheel and the iPad and iPhone command panel speak the
+  game's language; "Exit to Windows" and the ubi.com hint are reworded as in the others.
+- **Profile and save names with your language's letters** in the German, French,
+  Polish, Czech, Italian and Spanish releases: a name like "Hráč" or "Łukasz" was
+  refused before (the Czech game's own default name among them). The English and
+  Russian releases name things as before.
+
+## 0.1-playable-451 (2026-11-07)
+
+- **Your saves on all your devices, through iCloud Drive** (off until you turn it on):
+  tick *iCloud Drive → Sync saves* in the launcher's *Settings* on each device. A Mac uses
+  *iCloud Drive › HommaRe* by itself; on an iPad or iPhone, create that folder in iCloud
+  Drive once and pick it (see [Saves on all your devices](README.md#saves-on-all-your-devices-icloud-drive)).
+  The saves are copied when a game starts, while it runs, when it ends and when the app
+  goes to the background, each game in its own folder. The game's own settings (each
+  device's resolution) stay on each device. Whatever the sync replaces or deletes is
+  kept for a while in the profile's `cloud-saves/backup` folder. It works with the DMG
+  and with the IPA signed by your own Apple ID: no developer account is involved.
+- **A skill wheel,** in all three games: a *Skills* plate beside OK in the level-up
+  window and a sixth bookmark under the hero screen's five, drawn and placed by the
+  game like its own buttons on every device; also *Skill wheel* on the iPad and iPhone
+  command panel on the map, or the J key on a Mac,
+  shows a hero class's skills and perks as a wheel over the game: its racial skill on
+  top, its skills around the middle with the chance to be offered each (Hammers of
+  Fate and Tribes of the East), the perks outward from their skill, the ultimate in the
+  centre. It opens on the hero in view (the map's chosen one, the hero screen's, the
+  level-up's) and rings what it has learnt in gold, with each skill's level, what it can
+  take next in green and, at a level-up, the game's offers in blue. Tap or click a skill
+  or a perk for what it does, what it needs and what it opens, with the lines drawn on
+  the wheel; pinch or double-tap to zoom, Escape or J closes it on a Mac. Everything on
+  it is read from your install's own tables, texts and icons, in the game's language,
+  so each game shows its own rules.
+- **The hero screen has no command panel any more** on iPad and iPhone: its *Skill
+  wheel* is the screen's own sixth bookmark now. A garrison keeps the panel's *Split*.
+
+## 0.1-playable-443 (2026-11-07)
+
+- **iPhone and iPad: no more crashes while dragging** a stack, an artifact or a hero.
+  Tribes of the East closed again and again, most of all with *Touch: Native* but with
+  the cursor too: while the touch layer looked at what was being dragged it could read
+  past the game's memory.
+- **iPhone and iPad:** the app no longer closes now and then as it goes to the
+  background or loses focus (the app switcher, Control Center). The launcher's closed
+  window still answered the system keyboard and read freed memory.
+
+## 0.1-playable-439 (2026-11-06)
+
+- **The command panel on an iPad or an opened foldable iPhone** now stands at the left,
+  right above the minimap on the map and above the hero's portrait in battle, two
+  buttons wide, and its buttons are the size of the game's own round ones. It went to
+  the top right before. On a phone it is where it was.
+- **iPhone and iPad crash reports:** when the game closes on a fault, its log now keeps
+  the whole report, iOS writes its own crash report (in *Settings → Privacy & Security →
+  Analytics & Improvements → Analytics Data*, "HommaRe-…"), and the report names the
+  thread that faulted. Please attach both to an issue if the game closes on you.
+
 ## 0.1-playable-433 (2026-11-05)
 
 - **A command panel on iPad and iPhone,** in all three games: the camera buttons' panel

@@ -73,6 +73,15 @@ pop_test_binary(input_trackpad_tests)
 add_test(NAME input_trackpad_tests COMMAND input_trackpad_tests WORKING_DIRECTORY ${POP_ROOT})
 set_tests_properties(input_trackpad_tests PROPERTIES LABELS nogame)
 
+# The saves' sync with a synced folder (cloud_saves.h), on plain folders.
+add_executable(cloud_saves_tests ${HOST}/cloud_saves.cpp ${HOST}/tests/cloud_saves_tests.cpp)
+target_include_directories(cloud_saves_tests PRIVATE ${POP_ROOT})
+target_compile_options(cloud_saves_tests PRIVATE ${POP_WARN_WERROR})
+pop_optimize(cloud_saves_tests 1)
+pop_test_binary(cloud_saves_tests)
+add_test(NAME cloud_saves_tests COMMAND cloud_saves_tests WORKING_DIRECTORY ${POP_ROOT})
+set_tests_properties(cloud_saves_tests PROPERTIES LABELS nogame)
+
 add_executable(keypad_tests ${HOST}/keypad_layout.cpp ${HOST}/keypad_modifiers.cpp ${HOST}/tests/keypad_tests.cpp)
 target_include_directories(keypad_tests PRIVATE ${POP_ROOT})
 target_compile_options(keypad_tests PRIVATE ${POP_WARN_WERROR})
@@ -224,6 +233,14 @@ if(APPLE)
                               PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 
+# The saves kept in step with a synced folder (cloud_saves.h); Apple's side
+# coordinates with the folder's file provider.
+set(POP_CLOUD_SAVES_SOURCES ${HOST}/cloud_saves.cpp)
+if(APPLE)
+  list(APPEND POP_CLOUD_SAVES_SOURCES ${HOST}/cloud_saves_apple.mm)
+  set_source_files_properties(${HOST}/cloud_saves_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
+
 # The host's platform file: desktop or iPadOS (host/sdl/platform_ui.h), and
 # the launcher's (host/launcher/launcher_sdl.h; iPadOS keeps its own in
 # platform_ui_ios.mm).
@@ -235,6 +252,7 @@ set(POP_LAUNCHER_SOURCES $<TARGET_OBJECTS:launcher_core> $<TARGET_OBJECTS:recomp
 if(APPLE AND RECOMP_NATIVE_LAUNCHER)
   add_library(launcher_native STATIC ${HOST}/launcher/apple/LauncherBridge.swift
                                      ${HOST}/launcher/apple/LauncherCatalog.swift
+                                     ${HOST}/launcher/apple/LauncherCloudSaves.swift
                                      ${HOST}/launcher/apple/LauncherGog.swift
                                      ${HOST}/launcher/apple/LauncherGogView.swift
                                      ${HOST}/launcher/apple/LauncherInstaller.swift
@@ -359,9 +377,11 @@ elseif(ANDROID)
   set(POP_PLATFORM_UI ${HOST}/sdl/platform_ui_desktop.cpp ${HOST}/launcher/launcher_platform_android.cpp)
 else()
   set(POP_PLATFORM_UI ${HOST}/sdl/platform_ui_desktop.cpp ${HOST}/launcher/launcher_platform_desktop.cpp)
-  if(APPLE) # the trackpad's phases and inertia, from AppKit (sdl/trackpad_mac.h)
-    list(APPEND POP_PLATFORM_UI ${HOST}/sdl/trackpad_mac.mm)
-    set_source_files_properties(${HOST}/sdl/trackpad_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  if(APPLE) # the trackpad's phases and inertia, from AppKit (sdl/trackpad_mac.h),
+            # and the native views over the game's window
+    list(APPEND POP_PLATFORM_UI ${HOST}/sdl/trackpad_mac.mm ${HOST}/sdl/native_screen_mac.mm)
+    set_source_files_properties(${HOST}/sdl/trackpad_mac.mm ${HOST}/sdl/native_screen_mac.mm
+                                PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     list(APPEND FW_METAL "-framework AppKit")
   endif()
 endif()
@@ -400,18 +420,18 @@ if(TARGET recomp_gen)
             ${HOST}/controls/controls_host.cpp ${HOST}/controls/gamepad_sdl.cpp
             ${HOST}/controls/vpad_host_api.cpp
             ${HOST}/game_path.cpp ${HOST}/present.cpp ${HOST}/text_overrides.cpp ${HOST}/ui_mods.cpp
-            ${HOST}/server_prompt.cpp
+            ${HOST}/server_prompt.cpp ${POP_CLOUD_SAVES_SOURCES}
             ${HOST}/page_overlay.cpp
             ${POP_PRESENT_SOURCES}
             ${HOST}/input.cpp ${HOST}/input_gate.cpp ${HOST}/input_touch.cpp
             ${HOST}/input_trackpad.cpp ${POP_AUDIO_SOURCES})
-  # The game's own screens drawn natively over it on iOS (sdl/platform_ui.h
-  # platform_ui_native_screen): SwiftUI sources in the game repository's
-  # native-screens/, one module, RecompScreens, linked into the app alone (a
-  # game's module calls the app's copy). Swift is there whenever the native
-  # launcher is.
+  # The game's own screens drawn natively over it on iOS, and on the Mac the
+  # views the game opens there (sdl/platform_ui.h platform_ui_native_screen):
+  # SwiftUI sources in the game repository's native-screens/, one module,
+  # RecompScreens, linked into the app alone (a game's module calls the app's
+  # copy). Swift is there whenever the native launcher is.
   file(GLOB pop_screen_sources ${RECOMP_GAME_DIR}/native-screens/*.swift)
-  if(IOS AND TARGET launcher_native AND pop_screen_sources)
+  if(APPLE AND TARGET launcher_native AND pop_screen_sources)
     add_library(native_screens STATIC ${pop_screen_sources})
     set_target_properties(native_screens PROPERTIES Swift_MODULE_NAME RecompScreens Swift_LANGUAGE_VERSION 5)
   endif()

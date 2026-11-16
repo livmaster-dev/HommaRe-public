@@ -130,6 +130,13 @@ static void test_document_offers_the_screens_commands(void) {
     /* The order is the catalog's: mana before quick save before sleep. */
     CHECK(strstr(doc, "\"mana\"") < strstr(doc, "\"quicksave\"") &&
           strstr(doc, "\"quicksave\"") < strstr(doc, "\"sleep\""));
+    /* The languages after Polish: each its own words and code. */
+    len = hk_document(b, n, map, 1, HK_ZH, 0, doc, sizeof doc);
+    CHECK(len > 0 && strstr(doc, "\"lang\":\"zh-Hans\"") &&
+          strstr(doc, "\"label\":\"英雄魔法值\",\"short\":\"魔法\""));
+    len = hk_document(b, n, map, 1, HK_IT, 0, doc, sizeof doc);
+    CHECK(len > 0 && strstr(doc, "\"lang\":\"it\"") &&
+          strstr(doc, "\"label\":\"Mana degli eroi\""));
 
     const char *battle[] = {"combat_screen"};
     len = hk_document(b, n, battle, 1, HK_EN, 0, doc, sizeof doc);
@@ -148,6 +155,23 @@ static void test_document_offers_the_screens_commands(void) {
     len = hk_document(b, n, tactic, 1, HK_EN, 0, doc, sizeof doc);
     CHECK(len > 0 && strstr(doc, "\"autoplace\"") && strstr(doc, "\"start-combat\"") &&
           strstr(doc, "\"creature-info\"") && !strstr(doc, "\"wait\""));
+}
+
+/* The skill wheel: no key, a native view of the game's, on the map, not in a
+ * battle; a hero's screen has a button of its own and no panel at all. */
+static void test_document_offers_the_skill_wheel(void) {
+    HkBind b[64];
+    const int n = parse(BASE, b);
+    char doc[4096];
+    const char *map[] = {"adventure_screen"};
+    CHECK(hk_document(b, n, map, 1, HK_RU, 0, doc, sizeof doc) > 0);
+    CHECK(strstr(doc, "{\"id\":\"skill-wheel\",\"label\":\"Колесо навыков\",\"short\":\"Навыки\","
+                      "\"keys\":\"\",\"kind\":\"screen\",\"quick\":2,\"symbol\":\"chart.pie\"}"));
+    const char *hero[] = {"hero_screen"};
+    CHECK(hk_document(b, n, hero, 1, HK_EN, 0, doc, sizeof doc) == 0);
+    const char *battle[] = {"combat_screen"};
+    CHECK(hk_document(b, n, battle, 1, HK_EN, 0, doc, sizeof doc) > 0 &&
+          !strstr(doc, "\"skill-wheel\""));
 }
 
 static void test_document_drops_what_the_expansion_does_not_bind(void) {
@@ -214,6 +238,7 @@ int main(void) {
     test_parse_sections_keys_and_mice();
     test_find_takes_the_first_bind_of_the_active_sections();
     test_document_offers_the_screens_commands();
+    test_document_offers_the_skill_wheel();
     test_document_drops_what_the_expansion_does_not_bind();
     test_document_none_and_too_small();
     test_two_sections_join();

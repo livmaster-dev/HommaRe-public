@@ -51,17 +51,16 @@ battery when nothing moves.
 
 ## What's new
 
-**0.1-playable-421** (October 2026) · [all changes](CHANGELOG.md)
+**0.1-playable-457** (November 2026) · [all changes](CHANGELOG.md)
 
-- **German, French and Polish** GOG releases: install them from GOG.com or their
-  installers, and the native screens speak their language.
-- **Hammers of Fate's local network games** no longer crash.
-- **The original game's arithmetic on every device:** the expansions create games on
-  ubi-gs. Network games need this build on every device.
-- **More native screens:** Load and Save in network and hot-seat games, Save in the
-  expansions, their LAN lobbies and duels.
-- **Touch:** the tap-to-strike battle in Hammers of Fate and Tribes of the East, and a
-  stack splits when you drag it and hold still.
+- **Opened foldable iPhone:** the launcher's settings no longer run over the edges of
+  their page; they scroll inside it.
+- **Czech, Italian and Spanish:** GOG's releases in these languages install and play,
+  with the menus, the skill wheel and the command panel in the game's language.
+- **Names in your language's letters:** profiles and saves in the German, French, Polish,
+  Czech, Italian and Spanish releases can be called "Hráč" or "Łukasz".
+- Before that, in 0.1-playable-451: [saves on all your devices](#saves-on-all-your-devices-icloud-drive)
+  through iCloud Drive and a skill wheel in all three games.
 
 ## Highlights
 
@@ -76,8 +75,8 @@ battery when nothing moves.
   ten languages of GOG's installers (English, Russian, Czech, German, Spanish, French,
   Italian, Hungarian, Polish and Simplified Chinese) and stands upright on an iPhone.
 - **Downloads from your GOG.com library, on every device.** Sign in to GOG in the
-  launcher and it downloads the games you own, in English, Russian, German, French or
-  Polish, checks every file's SHA-256 and resumes a stopped download. No installer files and no Files app needed.
+  launcher and it downloads the games you own, in English, Russian, German, French,
+  Polish, Czech, Italian or Spanish, checks every file's SHA-256 and resumes a stopped download. No installer files and no Files app needed.
 - **Installs from your GOG installers, on every device.** Give the launcher GOG's offline
   installer: the `.exe`, the `.bin`, the folder they are in, or several at once; on a Mac
   you can also drop them onto the window. It unpacks only what the game needs, checks
@@ -211,6 +210,38 @@ with your Apple ID; turn on Developer Mode on the device), or
 > profile is chosen: open *Change Profile*, pick yours in the list and press *Select*. This
 > is the original game's behaviour, not a bug of the port.
 
+### Saves on all your devices (iCloud Drive)
+
+Your saves can follow you between the Mac, the iPad and the iPhone through iCloud Drive.
+It's off until you turn it on, and it needs nothing but iCloud Drive turned on and the
+same Apple ID on the devices.
+
+1. **On the Mac:** open the launcher's *Settings* and tick *iCloud Drive → Sync saves*.
+   The folder is *iCloud Drive › HommaRe*; the launcher makes it.
+2. **On the iPad and the iPhone you make the folder yourself, once.** iOS doesn't let
+   the app reach iCloud Drive on its own: tick *Sync saves*, and in the picker that opens
+   go to *iCloud Drive*, create a folder named `HommaRe` there (*New Folder*: in the menu
+   at the top, or touch and hold an empty spot; if the Mac has made it already, it's
+   there), select it and press *Open*. Pick the same folder on every device. *Choose*
+   changes it later.
+3. **Play.** Each game keeps its saves in a folder of its own in there (`homm5`,
+   `homm5-hof`, `homm5-toe`). They are copied when the game starts, while it runs and
+   when it ends; on the iPad and iPhone also when the app goes to the background. Give
+   iCloud a minute to bring a new save over before you start the game on the other
+   device.
+
+Good to know:
+
+- **Use the same profile name on every device.** Saves are kept per player profile.
+- **Only the saves are shared.** The game's settings, which hold each device's screen
+  resolution and graphics, stay on each device (a device that has none gets a copy once).
+- **A save changed on two devices,** or two different saves with the same name when you
+  first join two devices, keeps the newer one. Whatever the sync replaces or deletes is
+  kept in the profile's `cloud-saves/backup` folder (the last ten times something was
+  replaced). A save you delete in the game goes from the other devices too.
+- **The folder doesn't have to be iCloud Drive:** *Choose* takes any folder your devices
+  share (on a Mac, a Dropbox or Google Drive folder, for example).
+
 ## Controls
 
 ### Mac
@@ -278,6 +309,7 @@ defaults, shown in bold:
 | Silent mode *(iPad, iPhone)* | **Respect**, Ignore | Whether the silent switch mutes the game |
 | Phone interface *(iPhone)* | **Auto**, Always, Never | Larger panels and button rows instead of dial menus; Auto chooses by the window's size, so a foldable switches as it folds |
 | Game folders | | Extra places where the launcher looks for installed games |
+| iCloud Drive | Sync saves (**off**), Choose | Keeps the saves in step with a folder all your devices see ([how](#saves-on-all-your-devices-icloud-drive)) |
 
 The game's own Options menu (graphics quality, sound) works as in the original. On iPad
 and iPhone the game always draws at the screen's size, so the screen resolution is left
@@ -290,9 +322,9 @@ You install the game from your own GOG copy, and every file is checked.
 
 **Which version do I need?** The GOG releases: *Heroes of Might and Magic V* 2.1 (which
 contains the original game 1.60 and Hammers of Fate 2.1) and *Tribes of the East* 3.1,
-in English, Russian, German, French or Polish. The launcher checks each game's executable
-by its SHA-256 and says if it doesn't match. GOG's other languages, disc versions and other
-stores haven't been tested.
+in English, Russian, German, French, Polish, Czech, Italian or Spanish. The launcher checks
+each game's executable by its SHA-256 and says if it doesn't match. GOG's Hungarian and
+Chinese releases, disc versions and other stores haven't been tested.
 
 **Is this an emulator? Does it use Wine?** No. It's a static recompilation: the game's
 x86 code was translated ahead of time into C and compiled for arm64. A runtime written for
@@ -311,6 +343,10 @@ formats. Copy them into the profile folder (see below); this hasn't been tested 
 |---|---|---|
 | Profiles and saves | `~/Library/Application Support/HommaRe/Documents/My Games/Heroes of Might and Magic V/` (the launcher's *Saves* button opens it) | Inside the app |
 | Installed games | Where you chose in the launcher | Inside the app (`Games` in the Files app) |
+
+**Can my saves follow me between the Mac, the iPad and the iPhone?** Yes, through iCloud
+Drive: see [Saves on all your devices](#saves-on-all-your-devices-icloud-drive). On an
+iPad or iPhone you create the folder yourself, once.
 
 **Hot-seat saves don't show in Load Game.** Hot-seat games are loaded from *Multiplayer →
 Hot Seat → Load*, not from the single-player list, as in the original.
@@ -367,9 +403,8 @@ or peer, stay on a local network or a VPN with people you know.
 
 ## What's next
 
-- GOG's other languages (Czech, Spanish, Italian, Hungarian and Chinese): their installers
-  are needed to check the files.
-- iCloud saves sync
+- GOG's Hungarian and Chinese releases: GOG ships their base game without the 1.4–1.6
+  data, which the interface mods are made for.
 
 There are no dates and no promises: it's ready when it's ready.
 

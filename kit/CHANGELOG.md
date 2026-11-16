@@ -1,5 +1,91 @@
 # Changelog
 
+## Saves kept in step with a synced folder (iCloud Drive)
+
+- `host/cloud_saves.h`: when `RECOMP_CLOUD_SAVES_DIR` names a folder, the
+  game's saves (`Profiles/<player>/Saves/**` under the profile's
+  `Documents/My Games`) are synced with `<that folder>/<RECOMP_GAME_ID>`:
+  when the game starts (waited for up to 10 s), whenever its saves change
+  and every minute while it runs, when it ends, and on iOS when the app goes
+  to the background (in the background task) and comes back. The game never
+  works in the synced folder itself.
+- A three-way sync against the state of the last one
+  (`<profile>/cloud-saves/state.tsv`, per synced folder): a change goes the
+  other way, a deletion too; changed on both sides, the newer wins. What
+  either side loses goes to `<profile>/cloud-saves/backup/<when>/`, the
+  newest ten kept. A side whose saves are all gone, or a folder that cannot
+  be read, takes nothing away from the other. The player profile's `*.cfg`
+  (resolution, graphics) only go to a side that has none.
+- Apple (`host/cloud_saves_apple.mm`, a new platform file): every access
+  through `NSFileCoordinator`; iCloud placeholders (`.<name>.icloud`, or a
+  file with no data) are downloaded and waited on up to 8 s, else left for
+  the next sync.
+- The SwiftUI launcher (`LauncherCloudSaves.swift`): *Settings → iCloud
+  Drive → Sync saves* and *Choose*. A Mac writes straight into iCloud Drive's
+  folder (`HommaRe` there by default, or any folder chosen); iOS keeps a
+  security-scoped bookmark of the folder picked in the Files app's picker.
+  No iCloud entitlement, so ad-hoc and re-signed builds have it. Strings in
+  the ten languages.
+- `cloud_saves_tests` (label `nogame`); `CLOUD_SAVES_TESTS_PLATFORM=1` runs
+  them through the platform's side.
+
+## Interface recipes: pictures made on the device (format 4)
+
+- A recipe (`ui_mods.cpp`, `tools/ui_recipe.py`) may make a picture from the
+  player's own: `compose <name> <w> <h>`, then `src <picture> <sha256>` for each it
+  takes from and steps in order: `blit` (a rectangle, scaled by the nearest pixel),
+  `fill` (one colour) and `lay` (a `new64` picture of the recipe over it by its
+  alpha). The result is an uncompressed 32-bit DDS without mips, as the game's
+  interface pictures are; a source of another build leaves the picture out. So a
+  mod can frame the port's own art in the game's frames without carrying any of
+  the game's pixels. Recipes of formats 1-3 read as before.
+
+## Native views on the Mac
+
+- `platform_ui_native_screen` works on the Mac too (`sdl/native_screen_mac.mm`):
+  the game repository's `native-screens/` module (`RecompScreens`) now builds for
+  macOS as well, its views over the game window's content view. UIKit and AppKit
+  meet in `native-screens/Platform.swift` of the game that has one (pictures, fonts,
+  the iOS-only modifiers); the Mac bundle carries `native-screens/fonts` as iOS's
+  does. While a view shows, the game gets no key press, click or wheel (releases
+  still go through), and the trackpad's gestures are the view's. A game's own key
+  for its view goes through `recomp_screen_command`: HommaRe's J (by scancode,
+  whatever the layout) asks for the skill wheel, and Escape or J while a view shows
+  sends `{"do": "escape"}`.
+- `RECOMP_NATIVE_SCREENS_SNAPSHOT=<file.png>` (Mac): each view, a moment after it
+  opens, into `<file>-<n>-<screen>.png`, to check a view without the screen.
+
+## Control panel: commands that open a game's native view
+
+- A command of `recomp_hotkeys_state`'s document may have the kind
+  `"screen"`: pressed, the host sends `{"do": "panel", "id": <its id>}` to
+  `recomp_screen_command` instead of a key, and the game answers with a
+  native screen's document (`recomp_screen_state`), shown as one.
+
+## iOS: no keyboard notifications to the launcher's closed window
+
+- `platform_ui_window_closing(window)` (`host/sdl/platform_ui.h`), called by
+  the multi-game app before it destroys the launcher's window for a game
+  module's: on iOS it takes SDL's view controller of that window off the
+  notification center. Something in UIKit keeps that controller alive past
+  `SDL_DestroyWindow` (its `dealloc` never runs), and it answered the next
+  keyboard notification (the app going inactive hides the keyboard) by
+  reading the freed window: a crash in `-[SDL_uikitviewcontroller
+  updateKeyboard]`. Desktop and Android: nothing.
+
+## iOS control panel on larger screens: by the game's corner, its buttons' size
+
+- On a larger screen (an iPad, a foldable iPhone opened), where the game
+  lays out its own interface, the panel stands at the left right above the
+  window in the picture's bottom-left corner (the map's minimap, a battle's
+  hero portrait), two buttons wide and growing up from there, as far in from
+  the edge as the portrait. Where nothing fits there it looks for room from
+  the top left, as on a phone.
+- Its buttons take the size of the game's own round ones: the document's new
+  `"button": [w, h]` (fractions of the picture, from the game's dial), 40 to
+  72 pt; a phone keeps 44 pt. Windows smaller than a button (a battle's stack
+  counters, which move) do not push it about.
+
 ## iOS control panel: the game's commands beside the camera
 
 - A new seam, `recomp_hotkeys_state(buf, cap, serial)` in
