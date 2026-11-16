@@ -44,6 +44,10 @@ class View {
     Rect menu_anchor_;
     // The flat column's scroll, in points.
     float scroll_ = 0, scroll_max_ = 0;
+    // A dialog taller than the window (settings, GOG) scrolls instead of
+    // shrinking to a strip: how far, in the window's points, and which one.
+    float modal_scroll_ = 0, modal_scroll_max_ = 0;
+    std::string modal_shown_;
     // The buttons Return and Escape press on the screen drawn last.
     std::function<void()> default_action_, cancel_action_;
     // Pictures made from others for one size: shadows, backdrops, cards.

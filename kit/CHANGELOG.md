@@ -289,8 +289,23 @@
 - The native screens' own words in Czech, Hungarian, Italian, Spanish and
   Simplified Chinese on Android too (ScreenWords.kt made from
   ScreenWords.swift).
-- The command panel leaves out the skill wheel where no native view draws it
-  (every platform but Apple's), instead of a button that does nothing.
+- The skill wheel on Android too (native-screens/android/.../SkillWheel.kt,
+  SkillWheel.swift in Compose: the same tables, layout and hero marks; the
+  wheel one canvas with one set of gestures, so a pinch that starts on an
+  icon still zooms). The command panel leaves it out only where no native
+  view draws it (Linux and Windows), instead of a button that does nothing.
+- The launcher's dialogs (settings, GOG) taller than the window scroll
+  instead of shrinking to fit its height: in a phone held sideways the
+  settings were a narrow strip of small type. They shrink at most a tenth
+  to spare a scroll, never below what the width allows.
+- The launcher's canvas draws its fills, rounded boxes, shadows and
+  pictures pixel for pixel as before, a row at a time: a fill no longer
+  goes pixel by pixel through the clip, an outline no longer walks the
+  inside of its box, a picture at its own size is copied without the
+  filtering weights (byte for byte the same picture, about 3x faster). The
+  frames drawn for ten seconds after coming back to the foreground are four
+  a second, not twenty: each one is drawn on the CPU, and a phone's touches
+  waited behind them.
 
 ## Guest threads get the stack they ask for
 

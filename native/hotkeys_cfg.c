@@ -570,9 +570,9 @@ int hk_document(const HkBind *binds, int n, const char *const *sections, int nse
             c->actions ? find_any(binds, n, c->actions, sections, nsections) : NULL;
         if (c->actions && !bind)
             continue;
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__ANDROID__)
         /* A view drawn natively (the skill wheel): only Apple's platforms
-         * draw one yet (native_screens.c wheel_platform). */
+         * and Android draw one (native_screens.c wheel_platform). */
         if (!strcmp(c->kind, "screen"))
             continue;
 #endif

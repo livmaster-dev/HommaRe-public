@@ -60,7 +60,7 @@ struct Session {
     bool autoplay = false, dumped = false, played = false, installed = false;
     double play_at = 0, cancel_at = 0, cancel_after = 0, dump_every = 5, next_dump = 0;
     // Frames are drawn whether or not anything changed until then.
-    double redraw_until = 0;
+    double redraw_until = 0, redraw_next = 0;
     // Android: the foreground service is on, and when it was last told.
     bool service_on = false;
     double service_at = 0;
@@ -311,8 +311,11 @@ struct Session {
             }
         }
 #endif
-        if (redraw_until > 0) {
+        // Four times a second is enough to catch the surface; each frame is
+        // drawn on the CPU, and more of them only slowed what the finger does.
+        if (redraw_until > 0 && now >= redraw_next) {
             dirty = true;
+            redraw_next = now + 0.25;
             if (now >= redraw_until)
                 redraw_until = 0;
         }

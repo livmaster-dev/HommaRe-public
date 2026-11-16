@@ -1923,6 +1923,29 @@ void View::draw(Canvas &canvas, float density) {
                   look,
                   u.skin};
     };
+    // A tall dialog: no smaller than its width allows (a little less, to
+    // spare a scroll), its top following the scroll when it still does not
+    // fit. A different dialog starts at its top.
+    float scroll_max = 0;
+    auto scrolled = [&](const char *name, float nw, float nh) {
+        if (modal_shown_ != name)
+            modal_shown_ = name, modal_scroll_ = 0;
+        const float kw = std::min(1.0f, (W - 32) / nw), kh = (H - 32) / nh;
+        const float k = std::max(0.05f, std::min(kw, std::max(kh, 0.9f * kw)));
+        float top = (H - nh * k) / 2;
+        if (nh * k > H - 32) {
+            scroll_max = nh * k - (H - 32);
+            modal_scroll_ = std::clamp(modal_scroll_, 0.0f, scroll_max);
+            top = 16 - modal_scroll_;
+        }
+        return Ui{*this,
+                  canvas,
+                  model_,
+                  density,
+                  Space{(float(canvas.width()) - nw * k * density) / 2, top * density, k * density},
+                  look,
+                  u.skin};
+    };
     if (const auto &p = model_.importing()) {
         settings_ = menu_ = false;
         if (u.skin) {
@@ -1941,14 +1964,14 @@ void View::draw(Canvas &canvas, float density) {
         // Its height from a pass that only measures.
         Ui probe = modal(620, 900);
         const float natural = gog_panel(probe, 900, false);
-        Ui mu = modal(620, natural);
+        Ui mu = scrolled("gog", 620, natural);
         window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
         gog_panel(mu, natural, true);
     } else if (settings_ && !u.skin) {
         canvas.fill({0, 0, canvas.width(), canvas.height()}, rgbf(0, 0, 0, 0.55f));
         Ui probe = modal(640, 2000);
         const float natural = flat_settings(probe, 2000, false);
-        Ui mu = modal(640, natural);
+        Ui mu = scrolled("flatsettings", 640, natural);
         window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
         flat_settings(mu, natural, true);
     } else if (settings_ && u.skin) {
@@ -1956,7 +1979,7 @@ void View::draw(Canvas &canvas, float density) {
         // Its height from a pass that only measures.
         Ui probe = modal(860, 860);
         const float natural = std::max(720.0f, skin_settings(probe, 0, false));
-        Ui mu = modal(860, natural);
+        Ui mu = scrolled("settings", 860, natural);
         mu.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
         skin_settings(mu, natural, true);
         if (menu_)
@@ -1965,6 +1988,9 @@ void View::draw(Canvas &canvas, float density) {
         settings_ = false;
         menu_ = false;
     }
+    modal_scroll_max_ = scroll_max;
+    if (scroll_max <= 0)
+        modal_shown_.clear();
     if (!model_.notice().empty())
         alert(window, model_.notice());
     if (drag_ && !model_.importing())
@@ -2020,6 +2046,10 @@ bool View::leave() {
 }
 
 bool View::wheel(float lines) {
+    if (modal_scroll_max_ > 0) {
+        modal_scroll_ = std::clamp(modal_scroll_ + lines * 40, 0.0f, modal_scroll_max_);
+        return true;
+    }
     if (scroll_max_ <= 0)
         return false;
     scroll_ = std::clamp(scroll_ + lines * 40, 0.0f, scroll_max_);

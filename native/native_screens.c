@@ -156,8 +156,8 @@ enum { STALE_MS = 5000 };
  * (skill_wheel.c) into its document, or leaves it shut where the game has no
  * wheel (a battle, a menu). The view reads the tables, texts and icons from
  * the install's paks itself. While it is open it stands in for the screens'
- * document, whether or not the native menus are on (iOS and the Mac: no
- * other platform draws it), and its serials (high bit set) never meet
+ * document, whether or not the native menus are on (iOS, the Mac and
+ * Android: no other platform draws it), and its serials (high bit set) never meet
  * theirs, so a screen's document under it is sent again once it closes.
  * Under g_lock. */
 static int g_wheel_asked;
@@ -166,7 +166,7 @@ static unsigned g_wheel_serial = 0x80000000u;
 static char g_wheel_doc[2048];
 
 static int wheel_platform(void) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
     return 1;
 #else
     return 0;

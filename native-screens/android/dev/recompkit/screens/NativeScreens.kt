@@ -127,6 +127,7 @@ object Screens {
         "lan_lobby" to { d -> LanLobbyView(d) },
         "form" to { d -> FormView(d) },
         "table" to { d -> TableView(d) },
+        "skill_wheel" to { d -> SkillWheelView(d) },
     )
 
     /** Every screen the game can hand over (native/screens_*.c): its id, and the document it sends. */
