@@ -52,6 +52,9 @@ class View {
     std::function<void()> default_action_, cancel_action_;
     // Pictures made from others for one size: shadows, backdrops, cards.
     std::map<std::string, Image> cache_;
+    // Of each shadow in cache_, per row of its shape (before the blur) the
+    // run the shape covers fully, which the shape drawn next hides.
+    std::map<std::string, std::vector<std::pair<int, int>>> covered_;
     std::map<const Image *, Image> white_;
 
   private:

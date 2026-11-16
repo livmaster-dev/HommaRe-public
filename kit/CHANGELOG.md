@@ -298,6 +298,22 @@
   instead of shrinking to fit its height: in a phone held sideways the
   settings were a narrow strip of small type. They shrink at most a tenth
   to spare a scroll, never below what the width allows.
+- The launcher with the game's look about four times faster a frame (on a
+  Mac at an opened foldable's 2076x2075: 54 to 15 ms the main screen, 111 to
+  25 ms the settings), each frame byte for byte the same: a picture drawn at
+  another size than its own is filtered once at that size and copied from
+  then on (the art, the scroll, the parchments, the settings page), and a
+  shadow is not drawn where the opaque shape laid over it right after hides
+  it (Ui::cast keeps, per row, the run its shape covers).
+- RECOMP_FPS_LOG writes its numbers with the performance overlay off too (a
+  player's build has none). RECOMP_TRACE_D3D9_SETUP=1 logs the modes, the
+  display size, the window's client size and the device parameters a game
+  asks for and gets: how it came to the size it draws at.
+- Android: the skill wheel's own buttons in the level-up window and the hero
+  screen (SkillWheelUI in ui_mods and touch_ui_mods of all three games), and
+  the battle's action cursor (the sword's side, the whole or broken arrow)
+  beside the damage hint on a phone or tablet as on iOS (native/touch.c; a
+  Chromebook's window keeps the system cursor).
 - The launcher's canvas draws its fills, rounded boxes, shadows and
   pictures pixel for pixel as before, a row at a time: a fill no longer
   goes pixel by pixel through the clip, an outline no longer walks the

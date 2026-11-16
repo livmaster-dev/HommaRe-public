@@ -102,6 +102,7 @@ class Canvas {
     // Premultiplied (r, g, b, a) in canvas order over the pixel, or added.
     void blend_px(uint8_t *p, int r, int g, int b, int a, Blend blend);
     void blend_run(uint8_t *out, int n, int r, int g, int b, int a);
+    static const Image *scaled(const Image &img, Rect src, int w, int h);
     int w_ = 0, h_ = 0;
     bool bgra_ = true;
     Rect clip_;

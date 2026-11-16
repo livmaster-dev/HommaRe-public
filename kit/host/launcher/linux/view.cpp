@@ -271,6 +271,22 @@ struct View::Ui {
             Canvas tmp;
             tmp.resize(box.w + 4 * r, box.h + 4 * r, false);
             shape(tmp, {2 * r, 2 * r, box.w, box.h});
+            // Where the shape is opaque, the same shape drawn over the shadow
+            // right after it (every caller does) leaves nothing of it: per
+            // row, the run through its middle that is.
+            std::vector<std::pair<int, int>> &cover = v.covered_[k];
+            cover.assign(size_t(tmp.height()), {0, 0});
+            for (int y = 0; y < tmp.height(); ++y) {
+                const uint8_t *row = tmp.pixels() + size_t(y) * size_t(tmp.width()) * 4;
+                int a = tmp.width() / 2, b = a;
+                if (row[size_t(a) * 4] != 255)
+                    continue;
+                while (a > 0 && row[size_t(a - 1) * 4] == 255)
+                    --a;
+                while (b + 1 < tmp.width() && row[size_t(b + 1) * 4] == 255)
+                    ++b;
+                cover[size_t(y)] = {a, b + 1};
+            }
             tmp.blur({0, 0, tmp.width(), tmp.height()}, std::max(1, r / 2));
             Image img;
             img.w = tmp.width();
@@ -281,8 +297,27 @@ struct View::Ui {
             it = v.cache_.emplace(k, std::move(img)).first;
         }
         const int oy = int(std::lround(dy * sp.s));
-        c.image(it->second, {box.x - 2 * r, box.y - 2 * r + oy, it->second.w, it->second.h},
-                int(255 * opacity));
+        const Image &img = it->second;
+        const int x0 = box.x - 2 * r, y0 = box.y - 2 * r + oy;
+        const std::vector<std::pair<int, int>> &cover = v.covered_[k];
+        // Row by row, around what the shape covers there: the shadow's row y
+        // lies under the shape's row y + oy.
+        for (int y = 0; y < img.h; ++y) {
+            const int ty = y + oy;
+            std::pair<int, int> skip{0, 0};
+            if (ty >= 0 && size_t(ty) < cover.size())
+                skip = cover[size_t(ty)];
+            if (skip.second <= skip.first) {
+                c.image(img, {x0, y0 + y, img.w, 1}, int(255 * opacity), Blend::Over, {0, y, img.w, 1});
+                continue;
+            }
+            if (skip.first > 0)
+                c.image(img, {x0, y0 + y, skip.first, 1}, int(255 * opacity), Blend::Over,
+                        {0, y, skip.first, 1});
+            if (skip.second < img.w)
+                c.image(img, {x0 + skip.second, y0 + y, img.w - skip.second, 1}, int(255 * opacity),
+                        Blend::Over, {skip.second, y, img.w - skip.second, 1});
+        }
     }
     // A picture's shape in white, for its shadow.
     const Image &white(const Image &img) {

@@ -368,14 +368,20 @@ static int battle_hint_cursor(uint32_t id) {
            (id >= 0x12 && id <= 0x19);
 }
 
-/* Whether the battle cursor is drawn over the hardware one: on an iPhone or
- * iPad by default, RECOMP_HOMM5_BATTLE_CURSOR=0/1 to choose. */
+/* Whether the battle cursor is drawn over the hardware one: on an iPhone,
+ * iPad or Android phone or tablet by default, RECOMP_HOMM5_BATTLE_CURSOR=0/1
+ * to choose. */
 static int battle_cursor_wanted(void) {
     static int on = -1;
     if (on < 0) {
         const char *v = getenv("RECOMP_HOMM5_BATTLE_CURSOR");
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
         on = !v || *v != '0';
+#elif defined(__ANDROID__)
+        /* A phone or tablet shows no cursor either; a Chromebook's window
+         * (RECOMP_ANDROID_DESKTOP=1, RecompActivity) has the system's. */
+        const char *desktop = getenv("RECOMP_ANDROID_DESKTOP");
+        on = v ? *v != '0' : !(desktop && *desktop == '1');
 #else
         on = v && *v == '1';
 #endif

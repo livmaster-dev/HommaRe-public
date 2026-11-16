@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <map>
 
 extern "C" const uint8_t *mods_font6x8_glyph(char c); // mods/font6x8.cpp
 
@@ -183,6 +185,83 @@ void Canvas::blend_px(uint8_t *p, int r, int g, int b, int a, Blend blend) {
     p[2] = uint8_t(std::min(255, b + (p[2] * na + 127) / 255));
 }
 
+// `src` of `img` filtered to w x h as Canvas::image does it at full opacity,
+// kept while the canvases ask for it: the pictures of a screen at the screen's
+// size. Keyed by the picture's pixels (their address, size and a sample of
+// them), the part and the size; the lot dropped past 128 MB.
+const Image *Canvas::scaled(const Image &img, Rect src, int w, int h) {
+    struct Entry {
+        Image out;
+    };
+    static std::map<std::string, Entry> cache;
+    static size_t bytes = 0;
+    uint32_t sample = 2166136261u;
+    const size_t n = img.px.size();
+    for (size_t k = 0; k < 16 && n; ++k) {
+        sample ^= img.px[(n - 1) * k / 15];
+        sample *= 16777619u;
+    }
+    char key[160];
+    snprintf(key, sizeof key, "%p:%dx%d:%08x:%d,%d,%d,%d:%dx%d", static_cast<const void *>(img.px.data()),
+             img.w, img.h, sample, src.x, src.y, src.w, src.h, w, h);
+    auto it = cache.find(key);
+    if (it != cache.end())
+        return &it->second.out;
+    const size_t size = size_t(w) * size_t(h) * 4;
+    if (size > (size_t(128) << 20))
+        return nullptr;
+    if (bytes + size > (size_t(128) << 20)) {
+        cache.clear();
+        bytes = 0;
+    }
+    Image out;
+    out.w = w;
+    out.h = h;
+    out.px.resize(size);
+    const float sx = float(src.w) / float(w), sy = float(src.h) / float(h);
+    const int box_x = std::max(1, int(sx)), box_y = std::max(1, int(sy));
+    std::vector<int> xa(static_cast<size_t>(w)), xb(static_cast<size_t>(w)), xf(static_cast<size_t>(w));
+    for (int x = 0; x < w; ++x) {
+        const float fx = std::clamp((float(x) + 0.5f) * sx - 0.5f, 0.0f, float(src.w - 1));
+        const int ix = box_x > 1 ? std::min(int(float(x) * sx), src.w - box_x) : int(fx);
+        xa[size_t(x)] = src.x + ix;
+        xb[size_t(x)] = src.x + std::min(ix + 1, src.w - 1);
+        xf[size_t(x)] = int((fx - float(int(fx))) * 256.0f);
+    }
+    for (int y = 0; y < h; ++y) {
+        const float fy = std::clamp((float(y) + 0.5f) * sy - 0.5f, 0.0f, float(src.h - 1));
+        const int iy = box_y > 1 ? std::min(int(float(y) * sy), src.h - box_y) : int(fy);
+        const int wy = int((fy - float(int(fy))) * 256.0f);
+        const uint8_t *r0 = &img.px[size_t(src.y + iy) * size_t(img.w) * 4];
+        const uint8_t *r1 = &img.px[size_t(src.y + std::min(iy + 1, src.h - 1)) * size_t(img.w) * 4];
+        uint8_t *o = &out.px[size_t(y) * size_t(w) * 4];
+        for (int x = 0; x < w; ++x, o += 4) {
+            const size_t i = size_t(x);
+            if (box_x > 1 || box_y > 1) {
+                int sum[4] = {0, 0, 0, 0};
+                for (int by = 0; by < box_y; ++by) {
+                    const uint8_t *p = &img.px[(size_t(src.y + iy + by) * size_t(img.w) + size_t(xa[i])) * 4];
+                    for (int bx = 0; bx < box_x; ++bx, p += 4)
+                        for (int k = 0; k < 4; ++k)
+                            sum[k] += p[k];
+                }
+                for (int k = 0; k < 4; ++k)
+                    o[k] = uint8_t(sum[k] / (box_x * box_y));
+            } else {
+                const uint8_t *a = r0 + xa[i] * 4, *b = r0 + xb[i] * 4, *c = r1 + xa[i] * 4,
+                              *d = r1 + xb[i] * 4;
+                const int wx = xf[i];
+                for (int k = 0; k < 4; ++k) {
+                    const int top = a[k] * (256 - wx) + b[k] * wx, bottom = c[k] * (256 - wx) + d[k] * wx;
+                    o[k] = uint8_t((top * (256 - wy) + bottom * wy) >> 16);
+                }
+            }
+        }
+    }
+    bytes += size;
+    return &cache.emplace(key, Entry{std::move(out)}).first->second.out;
+}
+
 void Canvas::image(const Image &img, Rect dst, int opacity, Blend blend, Rect src) {
     if (img.empty() || dst.w <= 0 || dst.h <= 0 || opacity <= 0)
         return;
@@ -197,9 +276,10 @@ void Canvas::image(const Image &img, Rect dst, int opacity, Blend blend, Rect sr
     // pieces do not bleed into each other. A picture shrunk by more than half
     // averages a box of its pixels rather than skipping most of them.
     const int ri = bgra_ ? 2 : 0, bi = bgra_ ? 0 : 2;
-    if (src.w == dst.w && src.h == dst.h && blend == Blend::Over) {
-        // Pixel for pixel (a cached backdrop, a shadow): what the filtered
-        // path below gives at a scale of one, without its weights.
+    if (src.w == dst.w && src.h == dst.h) {
+        // Pixel for pixel (a cached backdrop, a shadow, a picture scaled
+        // once below): what the filtered path gives at a scale of one,
+        // without its weights.
         for (int y = y0; y < y1; ++y) {
             const uint8_t *in =
                 &img.px[(size_t(src.y + y - dst.y) * size_t(img.w) + size_t(src.x + x0 - dst.x)) * 4];
@@ -208,16 +288,27 @@ void Canvas::image(const Image &img, Rect dst, int opacity, Blend blend, Rect sr
                 int v[4];
                 for (int k = 0; k < 4; ++k)
                     v[k] = opacity == 255 ? in[k] : in[k] * opacity / 255;
-                if (v[3] == 0)
-                    continue;
-                if (v[3] == 255) {
-                    out[0] = uint8_t(v[ri]), out[1] = uint8_t(v[1]), out[2] = uint8_t(v[bi]);
-                    continue;
+                if (blend == Blend::Over) {
+                    if (v[3] == 0)
+                        continue;
+                    if (v[3] == 255) {
+                        out[0] = uint8_t(v[ri]), out[1] = uint8_t(v[1]), out[2] = uint8_t(v[bi]);
+                        continue;
+                    }
                 }
                 blend_px(out, v[ri], v[1], v[bi], v[3], blend);
             }
         }
         return;
+    }
+    // A picture at another size: the same filtered pixels every frame, so
+    // made once at that size (opaque; the opacity scales them as the filtered
+    // path does) and copied from then on. Not one far larger than the canvas.
+    if (int64_t(dst.w) * dst.h <= 4 * int64_t(std::max(w_, 1)) * std::max(h_, 1)) {
+        if (const Image *once = scaled(img, src, dst.w, dst.h)) {
+            image(*once, dst, opacity, blend, {0, 0, dst.w, dst.h});
+            return;
+        }
     }
     const float sx = float(src.w) / float(dst.w), sy = float(src.h) / float(dst.h);
     const int box_x = std::max(1, int(sx)), box_y = std::max(1, int(sy));

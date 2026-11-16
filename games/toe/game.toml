@@ -277,8 +277,8 @@ ui_mods = ["Widescreen", "SkillWheelUI"]
 
 # Android: a Chromebook's, then a phone's or tablet's (the base game's game.toml).
 [android]
-ui_mods = ["Widescreen"]
-touch_ui_mods = ["Widescreen", "PhoneUI", "TouchUI", "NativeTouchUI", "MobileOptions"]
+ui_mods = ["Widescreen", "SkillWheelUI"]
+touch_ui_mods = ["Widescreen", "PhoneUI", "TouchUI", "NativeTouchUI", "MobileOptions", "SkillWheelUI"]
 
 [launcher]
 title = "Heroes of Might and Magic V: Tribes of the East"

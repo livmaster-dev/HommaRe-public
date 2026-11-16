@@ -302,8 +302,8 @@ ui_mods = ["Widescreen", "SkillWheelUI"]
 # phone interface, and the screen resolution out of the game's options (the
 # render quality sets the 3D's size, upscaled), as on iOS.
 [android]
-ui_mods = ["Widescreen"]
-touch_ui_mods = ["Widescreen", "PhoneUI", "TouchUI", "NativeTouchUI", "MobileOptions"]
+ui_mods = ["Widescreen", "SkillWheelUI"]
+touch_ui_mods = ["Widescreen", "PhoneUI", "TouchUI", "NativeTouchUI", "MobileOptions", "SkillWheelUI"]
 
 [launcher]
 title = "Heroes of Might and Magic V"

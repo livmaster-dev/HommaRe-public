@@ -224,8 +224,26 @@ static void put_display_mode(uint32_t p, uint32_t w = 1280, uint32_t h = 960) {
     wr32(p + 8, 60);
     wr32(p + 12, 22);
 }
+// RECOMP_TRACE_D3D9_SETUP=1: the modes, sizes and device parameters a game
+// asks for and gets, and its window's client size (runtime/user32.cpp): how
+// it came to the size it draws at.
+static bool trace_setup() {
+    static const bool on = recomp_env("TRACE_D3D9_SETUP") != nullptr;
+    return on;
+}
+static void trace_present(const char *what, uint32_t p) {
+    if (!trace_setup() || !p)
+        return;
+    LOGW("[setup] %s: back buffer %ux%u format %u count %u, multisample %u/%u, swap %u, window %08x, "
+         "windowed %u, auto depth %u format %u, flags %x, refresh %u, interval %x",
+         what, rd32(p + 0), rd32(p + 4), rd32(p + 8), rd32(p + 12), rd32(p + 16), rd32(p + 20),
+         rd32(p + 24), rd32(p + 28), rd32(p + 32), rd32(p + 36), rd32(p + 40), rd32(p + 44),
+         rd32(p + 48), rd32(p + 52));
+}
 // (this, Adapter, Format)
 void D9_GetAdapterModeCount(X86 *c) {
+    if (trace_setup())
+        LOGW("[setup] GetAdapterModeCount = %zu", display_modes().size());
     set_eax(c, (uint32_t)display_modes().size());
 }
 // (this, Adapter, Format, Mode, pMode)
@@ -237,6 +255,8 @@ void D9_EnumAdapterModes(X86 *c) {
         return;
     }
     put_display_mode(arg(c, 4), modes[i].w, modes[i].h);
+    if (trace_setup())
+        LOGW("[setup] EnumAdapterModes(%u) = %ux%u", i, modes[i].w, modes[i].h);
     com_ret(c, D3D_OK9);
 }
 // The desktop's mode is the display's own size (what display_modes() ends
@@ -250,6 +270,8 @@ void D9_GetAdapterDisplayMode(X86 *c) {
         put_display_mode(arg(c, 2), (uint32_t)dw, (uint32_t)dh);
     else
         put_display_mode(arg(c, 2));
+    if (trace_setup())
+        LOGW("[setup] GetAdapterDisplayMode = %dx%d", dw > 0 ? dw : 1280, dh > 0 ? dh : 960);
     com_ret(c, D3D_OK9);
 }
 void D9_CheckDeviceType(X86 *c) {
@@ -428,6 +450,7 @@ void D9_CreateDevice(X86 *c) {
         return;
     }
     com_out_ptr(out, 0);
+    trace_present("CreateDevice", present);
     // Direct3D 9 resets the calling thread's FPU at device creation unless the
     // behaviour flags (arg 4) hold D3DCREATE_FPU_PRESERVE (2): it masks every
     // floating-point exception (and selects single precision). NFS Carbon
@@ -614,6 +637,7 @@ static void device_forget_buffers(ComObj *dev);
 void Dev_Reset(X86 *c) {
     ComObj *dev = this_device9(c);
     uint32_t present = arg(c, 1);
+    trace_present("Reset", present);
     if (!dev || !present) {
         com_ret(c, D3DERR_INVALIDCALL);
         return;
