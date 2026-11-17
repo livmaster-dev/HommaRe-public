@@ -93,6 +93,17 @@ function(pop_mac_bundle target)
               ${pop_mac_resources}/native-screens-fonts
       VERBATIM)
   endif()
+  # Their own pictures (native-screens/art/: the panels' slate grain), read
+  # by the views at run time; the .png files alone, not the scripts making them.
+  if(TARGET native_screens AND EXISTS ${RECOMP_GAME_DIR}/native-screens/art)
+    file(GLOB pop_screen_art ${RECOMP_GAME_DIR}/native-screens/art/*.png)
+    if(pop_screen_art)
+      add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${pop_mac_resources}/native-screens-art
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${pop_screen_art} ${pop_mac_resources}/native-screens-art
+        VERBATIM)
+    endif()
+  endif()
   set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
     ${POP_ROOT}/tools/recomp/finish_bundle.py)
   add_custom_command(TARGET ${target} POST_BUILD

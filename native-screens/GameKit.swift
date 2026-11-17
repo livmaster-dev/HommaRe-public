@@ -6,6 +6,7 @@
 // stays (the views draw it under the texture until it is read).
 
 import CoreGraphics
+import ImageIO
 import SwiftUI
 
 /// A texture made resizable: its frame in the texture, the strips packed
@@ -33,20 +34,15 @@ struct NineSpec: Hashable {
 /// The set, as plan C's table gives it (all three games share these files).
 enum Kit {
     /// The ornate frame (TownInfo): main menu columns and the long lists.
+    /// Its middle (and the sheet's) is our slate (SlateFill), not the game's
+    /// gray, which only came stretched to the panel's shape.
     static let ornate = NineSpec(ref: "UI/TownInfo/Back.(Texture).xdb",
                                  crop: CGRect(x: 3, y: 1, width: 448, height: 725),
                                  insets: [48, 85, 50, 50], ptPerPx: 0.55, clearCenter: true)
-    /// Its slate, under the frame's empty middle.
-    static let ornateFill = NineSpec(ref: "UI/TownInfo/Back.(Texture).xdb",
-                                     crop: CGRect(x: 63, y: 241, width: 290, height: 400),
-                                     insets: [0, 0, 0, 0], ptPerPx: 0.55)
     /// The parchment sheet (ChangeProfile): panels, dialogs.
     static let sheet = NineSpec(ref: "UI/MainMenu2/ChangeProfile/ChangeProfile.(Texture).xdb",
                                 crop: CGRect(x: 2, y: 1, width: 497, height: 463),
                                 insets: [36, 36, 30, 34], ptPerPx: 0.55, clearCenter: true)
-    static let sheetFill = NineSpec(ref: "UI/MainMenu2/ChangeProfile/ChangeProfile.(Texture).xdb",
-                                    crop: CGRect(x: 52, y: 43, width: 280, height: 86),
-                                    insets: [0, 0, 0, 0], ptPerPx: 0.55)
     /// The khaki button (most buttons), its three strips packed to 37x37.
     static func khaki(pressed: Bool) -> NineSpec {
         NineSpec(ref: "UI/Common/Button_136x49/\(pressed ? "Pushed" : "Active").(Texture).xdb",
@@ -84,7 +80,7 @@ enum Kit {
     /// the first native screen comes up, so the frames are there at once.
     static func warm() {
         Task.detached(priority: .userInitiated) {
-            for spec in [ornate, ornateFill, sheet, sheetFill, khaki(pressed: false), khaki(pressed: true),
+            for spec in [ornate, sheet, khaki(pressed: false), khaki(pressed: true),
                          gold(pressed: false), gold(pressed: true), field, pictureFrame, checkBox] {
                 _ = GameArt.shared.nine(spec)
             }
@@ -208,26 +204,21 @@ extension GameArt {
     func cachedNine(_ spec: NineSpec) -> PlatformImage? { cached("nine:\(spec.hashValue)") }
 }
 
-/// A framed panel: the frame, its fill under the open middle, the content
+/// A framed panel: the frame, the slate under its open middle, the content
 /// inside the frame's border (`inset` points in from each edge).
 struct FramedBackground: ViewModifier {
     let frame: NineSpec
-    let fill: NineSpec
     let inset: EdgeInsets
-    let flat: Color
 
     func body(content: Content) -> some View {
         content
             .padding(inset)
             .background {
                 ZStack {
-                    // Under the frame's open middle, a little under its inner edge:
-                    // the slate (the game's is see-through) over a dark base, so
-                    // light text reads on it over a bright scene.
-                    ZStack {
-                        flat.opacity(0.7)
-                        GameNine(spec: fill) { flat }
-                    }
+                    // Under the frame's open middle, a little under its inner
+                    // edge: the slate, dark and opaque, so light text reads on
+                    // it over a bright scene.
+                    SlateFill()
                         .padding(EdgeInsets(top: max(0, frame.capInsets.top - 2),
                                             leading: max(0, frame.capInsets.leading - 2),
                                             bottom: max(0, frame.capInsets.bottom - 2),
@@ -241,6 +232,56 @@ struct FramedBackground: ViewModifier {
     }
 }
 
+/// The panels' gray stone (the fold design's slate, as Android's): nothing in
+/// it is stretched to the panel's shape. A vertical gradient, the grain tile
+/// (native-screens/art/slate-grain-256.png) repeated at one pixel per screen
+/// pixel, and a round vignette (centre at half the width and 40 % of the
+/// height, out to the farthest corner). One Canvas, drawn again only for a
+/// new size or scale.
+struct SlateFill: View {
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        // The tile's points: one of its pixels on each of the screen's.
+        let grain = Slate.grain.map { Image(decorative: $0, scale: max(displayScale, 1)) }
+        Canvas { context, size in
+            let rect = Path(CGRect(origin: .zero, size: size))
+            context.fill(rect, with: .linearGradient(
+                Gradient(stops: [.init(color: Slate.top, location: 0),
+                                 .init(color: Slate.middle, location: 0.5),
+                                 .init(color: Slate.bottom, location: 1)]),
+                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            if let grain {
+                context.fill(rect, with: .tiledImage(grain))
+            }
+            let centre = CGPoint(x: size.width / 2, y: size.height * 0.4)
+            let radius = hypot(max(centre.x, size.width - centre.x), max(centre.y, size.height - centre.y))
+            if radius > 0 {
+                context.fill(rect, with: .radialGradient(
+                    Gradient(stops: [.init(color: Slate.shade.opacity(0), location: 0.45),
+                                     .init(color: Slate.shade.opacity(0.6), location: 1)]),
+                    center: centre, startRadius: 0, endRadius: radius))
+            }
+        }
+    }
+}
+
+private enum Slate {
+    static let top = Color(red: 0x3A / 255.0, green: 0x3D / 255.0, blue: 0x41 / 255.0)
+    static let middle = Color(red: 0x2B / 255.0, green: 0x2D / 255.0, blue: 0x30 / 255.0)
+    static let bottom = Color(red: 0x1C / 255.0, green: 0x1D / 255.0, blue: 0x20 / 255.0)
+    static let shade = Color(red: 0x08 / 255.0, green: 0x09 / 255.0, blue: 0x0A / 255.0)
+
+    /// The grain tile, bundled in native-screens-art/, read once; without
+    /// it the gradient and the vignette alone.
+    static let grain: CGImage? = {
+        guard let url = Bundle.main.resourceURL?
+                .appendingPathComponent("native-screens-art/slate-grain-256.png"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }()
+}
+
 /// The ornate frame round a column (the main menu's, the game's menu), its
 /// title in blue ink on the frame's parchment strip, as the game's own
 /// TownInfo panels carry theirs.
@@ -252,9 +293,8 @@ struct OrnateBackground: ViewModifier {
         // The content inside the slate, a few points in from its edges (the
         // frame's borders: 26 and 28 pt at the sides, 28 at the bottom).
         content
-            .modifier(FramedBackground(frame: Kit.ornate, fill: Kit.ornateFill,
-                                       inset: EdgeInsets(top: 50, leading: 29, bottom: 31, trailing: 30),
-                                       flat: Theme.panel))
+            .modifier(FramedBackground(frame: Kit.ornate,
+                                       inset: EdgeInsets(top: 50, leading: 29, bottom: 31, trailing: 30)))
             .overlay(alignment: .top) {
                 // Centred on the parchment strip, under the frame's band.
                 Text(title)

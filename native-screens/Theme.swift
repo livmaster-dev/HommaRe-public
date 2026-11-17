@@ -101,7 +101,7 @@ enum Theme {
     }()
 }
 
-/// A panel: the game's parchment sheet round its slate (plan C), or, where
+/// A panel: the game's parchment sheet round our slate (plan C), or, where
 /// the install lacks it or the earlier look is asked for, dark leather with a
 /// thin gold edge.
 struct PanelBackground: ViewModifier {
@@ -110,9 +110,8 @@ struct PanelBackground: ViewModifier {
         if Theme.heavy {
             flat(content)
         } else {
-            content.modifier(FramedBackground(frame: Kit.sheet, fill: Kit.sheetFill,
-                                              inset: EdgeInsets(top: 21, leading: 22, bottom: 20, trailing: 19),
-                                              flat: fill))
+            content.modifier(FramedBackground(frame: Kit.sheet,
+                                              inset: EdgeInsets(top: 21, leading: 22, bottom: 20, trailing: 19)))
         }
     }
 
