@@ -1658,11 +1658,8 @@ struct HostPageState {
     uint8_t streak;       // frames in a row it was written (faulted or changed)
     uint8_t changed;      // a compare in it found a change this frame
     uint8_t equal;        // equal compares after a newer Lock since its last change
-    // A prewrite hint's page (d3d9_prewrite): left writable from then on. The
-    // game rewrites these (the skinned vertices' ring) frame after frame, and
-    // opening and closing them took ~250 mprotects a frame on a phone, each
-    // several microseconds. Their writes are hinted, and an open page is
-    // compared when a draw reads it, so nothing is missed.
+    // A prewrite hint's page left writable from then on (RECOMP_D3D9_PREWRITE_PIN=1,
+    // off by default: fewer mprotects, but every draw compares open pages).
     uint8_t pinned;
 };
 static HostPageState *g_hps = nullptr; // per host page, like g_prot
@@ -3153,9 +3150,12 @@ extern "C" void d3d9_prewrite(uint32_t buffer, uint32_t offset, uint32_t bytes) 
         const uint32_t hp = host_page();
         uint32_t p = (lo - g_track_base) >> g_host_page_shift;
         const uint32_t e = std::min(((hi - 1 - g_track_base) >> g_host_page_shift) + 1, g_prot_pages);
+        // RECOMP_D3D9_PREWRITE_PIN=1: off by default. Measured on a Pixel
+        // Fold: the mprotects went (~1.8 ms a frame) but every draw then
+        // compared the open pages, and the sync grew from ~2 to 7-9 ms.
         static const bool pin = [] {
             const char *v = recomp_env("D3D9_PREWRITE_PIN");
-            return !(v && v[0] == '0');
+            return v && v[0] == '1';
         }();
         while (p < e) {
             if (!g_prot[p]) {
