@@ -416,6 +416,15 @@
   writes it as the app goes to the background and every 30 seconds (an app
   the system closes never exits cleanly). `--pgo <merged>.profdata` builds
   with it.
+- `RECOMP_PGO_SKIP` (CMake cache, file names) leaves sources uninstrumented:
+  the base game's chunk_323.c never finished its instrumented -O2 compile
+  with the NDK's clang 21 (still in one function pass after 1.5 hours).
+- Android: a performance hint session (ADPF) for the game thread. Each
+  Present reports the thread's CPU time for the frame against the frame
+  limit's budget, so the system places and clocks it to meet it (a Pixel
+  Fold kept it 60% of the time on its middle cores). `RECOMP_ADPF=0` leaves
+  it out; `RECOMP_GAME_CORES=fast` (test only) pins it to the cores of the
+  highest capacity.
 
 ## Guest threads get the stack they ask for
 

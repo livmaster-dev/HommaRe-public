@@ -4341,3 +4341,119 @@ void host_pgo_write() {
     if (told++ < 3)
         fprintf(stderr, "[pgo] profile written (%d)\n", r);
 }
+
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+// The game's thread on the fast cores. The game is one thread of work (its
+// translated code runs in order), so its speed is one core's: on a phone the
+// scheduler kept it on the middle cores most of the time (a Pixel Fold's
+// map: 40% on the 4.1 GHz core, the rest at 3.4). Two levers:
+//  - a performance hint session (ADPF, APerformanceHint, Android 13+): each
+//    frame the game thread's CPU time is reported against the frame's budget
+//    (the frame limit's), and the system places and clocks it to meet it.
+//    RECOMP_ADPF=0 leaves it out.
+//  - RECOMP_GAME_CORES=fast (TEST ONLY, off by default): the thread pinned to
+//    the cores of the highest capacity. Threads it starts later inherit that
+//    and crowd the same core, which is why it is not the default.
+namespace {
+struct Adpf {
+    void *session = nullptr;
+    int (*report)(void *, int64_t) = nullptr;
+    int (*update)(void *, int64_t) = nullptr;
+    uint64_t cpu0 = 0;
+    int64_t target = 0;
+};
+Adpf g_adpf;
+bool g_adpf_tried = false;
+
+int64_t frame_budget_ns() {
+    int fps = mods_display_effective_fps();
+    if (fps <= 0)
+        fps = 60;
+    return 1000000000ll / fps;
+}
+
+void pin_fast_cores() {
+    const char *v = recomp_env("GAME_CORES");
+    if (!v || strcmp(v, "fast") != 0)
+        return;
+    int best = 0, cap[64] = {0}, n = 0;
+    for (int c = 0; c < 64; ++c) {
+        char path[96];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            break;
+        if (fscanf(f, "%d", &cap[c]) != 1)
+            cap[c] = 0;
+        fclose(f);
+        best = std::max(best, cap[c]);
+        n = c + 1;
+    }
+    if (best <= 0)
+        return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    std::string list;
+    for (int c = 0; c < n; ++c)
+        if (cap[c] == best) {
+            CPU_SET(c, &set);
+            list += (list.empty() ? "" : ",") + std::to_string(c);
+        }
+    const int r = sched_setaffinity(0, sizeof set, &set);
+    fprintf(stderr, "[host] game thread pinned to cpu %s (capacity %d)%s\n", list.c_str(), best,
+            r ? " - refused" : "");
+}
+
+void adpf_start() {
+    g_adpf_tried = true;
+    pin_fast_cores();
+    const char *v = recomp_env("ADPF");
+    if (v && v[0] == '0')
+        return;
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!lib)
+        return;
+    using GetManager = void *(*)();
+    using Create = void *(*)(void *, const int32_t *, size_t, int64_t);
+    auto get = reinterpret_cast<GetManager>(dlsym(lib, "APerformanceHint_getManager"));
+    auto create = reinterpret_cast<Create>(dlsym(lib, "APerformanceHint_createSession"));
+    g_adpf.report = reinterpret_cast<int (*)(void *, int64_t)>(
+        dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
+    g_adpf.update = reinterpret_cast<int (*)(void *, int64_t)>(
+        dlsym(lib, "APerformanceHint_updateTargetWorkDuration"));
+    if (!get || !create || !g_adpf.report) {
+        fprintf(stderr, "[host] no performance hint API (Android 13+)\n");
+        return;
+    }
+    void *manager = get();
+    const int32_t tid = (int32_t)syscall(SYS_gettid);
+    g_adpf.target = frame_budget_ns();
+    g_adpf.session = manager ? create(manager, &tid, 1, g_adpf.target) : nullptr;
+    g_adpf.cpu0 = os_thread_cpu_ns();
+    fprintf(stderr, "[host] performance hint session for the game thread %d: %s, target %.1f ms\n",
+            tid, g_adpf.session ? "on" : "refused", g_adpf.target / 1e6);
+}
+} // namespace
+
+// d3d9.cpp Dev_Present, on the game's thread: one frame of its work.
+extern "C" void host_game_frame_done(void) {
+    if (!g_adpf_tried)
+        adpf_start();
+    if (!g_adpf.session)
+        return;
+    const uint64_t now = os_thread_cpu_ns();
+    const int64_t work = (int64_t)(now - g_adpf.cpu0);
+    g_adpf.cpu0 = now;
+    const int64_t target = frame_budget_ns();
+    if (target != g_adpf.target && g_adpf.update) {
+        g_adpf.update(g_adpf.session, target);
+        g_adpf.target = target;
+    }
+    if (work > 0)
+        g_adpf.report(g_adpf.session, work);
+}
+#endif

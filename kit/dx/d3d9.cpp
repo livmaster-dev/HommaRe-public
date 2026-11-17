@@ -920,7 +920,12 @@ static void frame_stats_tick() {
     g_frame_stats = {};
     t0 = now;
 }
+// The host's performance hint (sdl/main.cpp, Android): a frame of the game's
+// work done, on the game's thread.
+extern "C" void host_game_frame_done(void) __attribute__((weak));
 void Dev_Present(X86 *c) {
+    if (host_game_frame_done)
+        host_game_frame_done();
     phase_log_tick();
     if (sync_stats_on()) {
         sync_stats_faults();
