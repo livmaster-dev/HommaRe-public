@@ -48,16 +48,16 @@ object Kit {
     var ready by mutableStateOf(false)
     private var warming = false
 
-    /** The ornate frame (TownInfo): main menu columns and the long lists. */
+    /**
+     * The ornate frame (TownInfo): main menu columns and the long lists. Its
+     * middle (and the sheet's) is our slate (slateFill), not the game's gray,
+     * which only came stretched to the panel's shape.
+     */
     val ornate = NineSpec("UI/TownInfo/Back.(Texture).xdb", intArrayOf(3, 1, 448, 725),
                           insets = listOf(48, 85, 50, 50), dpPerPx = 0.55f, clearCenter = true)
-    val ornateFill = NineSpec("UI/TownInfo/Back.(Texture).xdb", intArrayOf(63, 241, 290, 400),
-                              insets = listOf(0, 0, 0, 0), dpPerPx = 0.55f)
     /** The parchment sheet (ChangeProfile): panels, dialogs. */
     val sheet = NineSpec("UI/MainMenu2/ChangeProfile/ChangeProfile.(Texture).xdb", intArrayOf(2, 1, 497, 463),
                          insets = listOf(36, 36, 30, 34), dpPerPx = 0.55f, clearCenter = true)
-    val sheetFill = NineSpec("UI/MainMenu2/ChangeProfile/ChangeProfile.(Texture).xdb", intArrayOf(52, 43, 280, 86),
-                             insets = listOf(0, 0, 0, 0), dpPerPx = 0.55f)
 
     /** The khaki button (most buttons), its three strips packed to 37x37. */
     fun khaki(pressed: Boolean) = NineSpec(
@@ -97,7 +97,7 @@ object Kit {
         warming = true
         Theme.load(context)
         thread(name = "screens-kit") {
-            for (spec in listOf(ornate, ornateFill, sheet, sheetFill, khaki(false), khaki(true), gold(false),
+            for (spec in listOf(ornate, sheet, khaki(false), khaki(true), gold(false),
                                 gold(true), field, pictureFrame, checkBox))
                 nine(spec)
             GameArt.image(exit(false))

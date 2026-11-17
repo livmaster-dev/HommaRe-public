@@ -54,7 +54,7 @@ fun QuestionView(doc: JSONObject) {
 fun OrnateColumn(title: String, width: androidx.compose.ui.unit.Dp, content: @Composable () -> Unit) {
     Box(Modifier.width(width)) {
         Box(
-            Modifier.fillMaxWidth().framed(Kit.ornate, Kit.ornateFill,
+            Modifier.fillMaxWidth().framed(Kit.ornate,
                                            androidx.compose.foundation.layout.PaddingValues(29.dp, 50.dp, 30.dp, 31.dp)),
         ) { content() }
         Label(title, Theme.heading(22, Theme.ink), Modifier.fillMaxWidth().padding(top = 21.dp, start = 30.dp, end = 30.dp),

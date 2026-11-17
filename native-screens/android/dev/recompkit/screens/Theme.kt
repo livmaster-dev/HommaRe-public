@@ -37,12 +37,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.inset
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
@@ -102,7 +110,18 @@ object Theme {
         font("Alegreya-Italic-Variable.ttf", 400)?.let { bodyFamily = it }
         font("Alegreya-Italic-Variable.ttf", 500)?.let { mediumFamily = it }
         font("Alegreya-Italic-Variable.ttf", 700)?.let { boldFamily = it }
+        grain = try {
+            context.assets.open("native-screens-art/slate-grain-256.png").use {
+                android.graphics.BitmapFactory.decodeStream(it)?.asImageBitmap()
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
+
+    /** The slate's grain tile (Slate), from the app's assets; without it the gradient and the vignette alone. */
+    var grain: ImageBitmap? = null
+        private set
 
     fun heading(size: Int, color: Color = gold) = TextStyle(fontFamily = headingFamily, fontSize = size.sp, color = color)
     fun body(size: Int, color: Color = text, weight: Int = 400) = TextStyle(
@@ -128,30 +147,69 @@ private fun DrawScope.rounded(color: Color, radius: Dp, stroke: Float = 0f) {
 }
 
 /**
- * A panel: the game's parchment sheet round its slate (plan C), or, where the
- * install lacks it, dark leather with a thin gold edge.
+ * A panel: the game's parchment sheet round our slate (plan C), or, where the
+ * install lacks it, a thin gold edge round the slate.
  */
-fun Modifier.panel(): Modifier = framed(Kit.sheet, Kit.sheetFill, PaddingValues(22.dp, 21.dp, 19.dp, 20.dp))
+fun Modifier.panel(): Modifier = framed(Kit.sheet, PaddingValues(22.dp, 21.dp, 19.dp, 20.dp))
 
 /**
- * A framed box: the frame, its fill under the open middle, the content `inset`
- * in. As FramedBackground on iOS: the fill reaches a little under the frame's
- * inner edge, and the slate (the game's is see-through) lies over a dark base,
- * so neither the scene shows between them nor light text is lost on a bright one.
+ * A framed box: the frame, the slate under its open middle, the content
+ * `inset` in. As FramedBackground on iOS: the slate reaches a little under the
+ * frame's inner edge (whole pixels, so its grain stays sharp), dark and
+ * opaque, so neither the scene shows between them nor light text is lost on
+ * a bright one.
  */
-fun Modifier.framed(frame: NineSpec, fill: NineSpec, inset: PaddingValues): Modifier =
+fun Modifier.framed(frame: NineSpec, inset: PaddingValues): Modifier =
     this
-        .drawBehind {
+        .drawWithCache {
             val k = frame.dpPerPx
-            fun edge(i: Int) = ((frame.insets[i] * k - 2f).coerceAtLeast(0f)).dp.toPx()
-            inset(edge(0), edge(1), edge(2), edge(3)) {
-                drawRect(Theme.panel.copy(alpha = Theme.panel.alpha * 0.7f))
-                val img = if (Kit.ready) GameArt.cached(fill.key) else null
-                if (img != null) nine(img, fill) else drawRect(Theme.panel)
+            fun edge(i: Int) = ((frame.insets[i] * k - 2f).coerceAtLeast(0f)).dp.toPx().roundToInt().toFloat()
+            val l = edge(0)
+            val t = edge(1)
+            val r = edge(2)
+            val b = edge(3)
+            val slate = Slate(Size((size.width - l - r).coerceAtLeast(0f), (size.height - t - b).coerceAtLeast(0f)))
+            onDrawBehind {
+                inset(l, t, r, b) { slate.draw(this) }
             }
         }
         .nine(frame) { rounded(Theme.goldDim, Theme.radius, 1.dp.toPx()) }
         .padding(inset)
+
+/**
+ * Our slate, as the fold design has it (the panels' middle, in place of the
+ * game's gray stretched to their shape): nothing in it is stretched. A
+ * vertical gradient, the grain tile (native-screens/art/slate-grain-256.png)
+ * repeated at one pixel per screen pixel, and a round vignette (centre at
+ * half the width and 40 % of the height, out to the farthest corner). Made
+ * for one size (drawWithCache), drawn from the size's top left.
+ */
+class Slate(size: Size) {
+    private val base = Brush.verticalGradient(0f to top, 0.5f to middle, 1f to bottom,
+                                              startY = 0f, endY = size.height)
+    private val grain = Theme.grain?.let { ShaderBrush(ImageShader(it, TileMode.Repeated, TileMode.Repeated)) }
+    private val vignette: Brush? = run {
+        val centre = Offset(size.width / 2, size.height * 0.4f)
+        val radius = hypot(maxOf(centre.x, size.width - centre.x), maxOf(centre.y, size.height - centre.y))
+        if (radius > 0f)
+            Brush.radialGradient(0.45f to shade.copy(alpha = 0f), 1f to shade.copy(alpha = 0.6f),
+                                 center = centre, radius = radius)
+        else null
+    }
+
+    fun draw(scope: DrawScope) = with(scope) {
+        drawRect(base)
+        grain?.let { drawRect(it) }
+        vignette?.let { drawRect(it) }
+    }
+
+    private companion object {
+        val top = Color(0xFF3A3D41)
+        val middle = Color(0xFF2B2D30)
+        val bottom = Color(0xFF1C1D20)
+        val shade = Color(0xFF08090A)
+    }
+}
 
 /** A button's press state and its click. */
 @Composable
