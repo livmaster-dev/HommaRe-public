@@ -3149,15 +3149,31 @@ class VkRenderer final : public D9Backend {
             const char *v = recomp_env("D3D9_SPLIT");
             return !(v && v[0] == '0');
         }();
-        if (!allowed || !upscale_ok_ || split_bb_ || !last_presented_)
+        // RECOMP_FPS_LOG: why a frame was not split, the first few times each.
+        static const bool why_log = recomp_env("FPS_LOG") != nullptr;
+        auto why = [](int k, const char *what) {
+            static int told[8];
+            if (why_log && k < 8 && told[k] < 3) {
+                ++told[k];
+                fprintf(stderr, "d3d9 vulkan: scene_end not split: %s\n", what);
+            }
+        };
+        if (!allowed || !upscale_ok_ || split_bb_ || !last_presented_) {
+            why(0, !allowed ? "off" : !upscale_ok_ ? "no upscaler" : split_bb_ ? "split already" : "no back buffer yet");
             return;
+        }
         Tex *t = tex_ptr(last_presented_);
         if (!t || !t->image || !t->sample_view || t->scale >= 1.0f || !t->info.bgra8() || t->msaa ||
-            t->desc.kind != HOST_D9_TEX_2D)
+            t->desc.kind != HOST_D9_TEX_2D) {
+            why(1, !t || !t->image ? "no image" : !t->sample_view ? "no sampled view" : t->scale >= 1.0f ? "full size"
+                   : !t->info.bgra8() ? "not BGRA8" : t->msaa ? "multisampled" : "not 2D");
             return;
+        }
         const uint32_t w = t->desc.width, h = t->desc.height, iw = t->width, ih = t->height;
-        if (!w || !h || !iw || !ih)
+        if (!w || !h || !iw || !ih) {
+            why(3, "no size");
             return;
+        }
         end_pass();
         if (!split_hi_.image || split_hi_.desc.id != t->desc.id || split_hi_.width != w || split_hi_.height != h) {
             retire_tex(split_hi_);
@@ -3169,6 +3185,7 @@ class VkRenderer final : public D9Backend {
                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                             1, false, &split_hi_.image, &split_hi_.memory)) {
                 split_hi_ = Tex{};
+                why(2, "the full-size target could not be made");
                 return;
             }
             split_hi_.width = w;
