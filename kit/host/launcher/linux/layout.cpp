@@ -5,8 +5,23 @@
 
 namespace launcher::native {
 
+bool square_window(float width, float height) {
+    if (width <= 0 || height <= 0)
+        return false;
+    const float aspect = width / height;
+    return aspect >= 0.85f && aspect <= 1.2f && std::min(width, height) >= 480;
+}
+
 Look choose_look(float width, float height, bool have_skin) {
     Look l;
+    if (square_window(width, height)) {
+        // Either look, at the window's own points: nothing scaled down.
+        l.square = true;
+        l.skinned = have_skin;
+        l.width = width;
+        l.height = height;
+        return l;
+    }
     l.wide = width >= 760 && height >= 480 && (width > height || width >= 1000);
     // A desktop window sideways, as the game itself plays, gets the game's
     // look and scales to fit; upright or very small, the flat one.
@@ -21,6 +36,26 @@ Look choose_look(float width, float height, bool have_skin) {
 float modal_scale(float width, float height, float natural_width, float natural_height) {
     return std::max(0.05f,
                     std::min({1.0f, (width - 32) / natural_width, (height - 32) / natural_height}));
+}
+
+Box square_content(float width, float height) {
+    using namespace square;
+    return {kSide, kTop, std::max(0.0f, width - 2 * kSide),
+            std::max(0.0f, height - kTop - kBottom)};
+}
+
+Box square_dialog(float width, float height, float natural) {
+    const Box c = square_content(width, height);
+    Box b;
+    b.w = std::min(640.0f, width - 2 * square::kSide);
+    b.h = std::min(c.h, std::max(natural, 0.6f * height));
+    b.x = (width - b.w) / 2;
+    b.y = c.y + (c.h - b.h) / 2;
+    return b;
+}
+
+float square_card_width(float width, int count) {
+    return count > 0 ? (width - float(count - 1) * square::kGap) / float(count) : width;
 }
 
 std::vector<FlowPlace> flow(const std::vector<float> &widths, float width, float spacing) {

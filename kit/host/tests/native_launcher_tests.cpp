@@ -307,6 +307,58 @@ void test_layout() {
     CHECK(places.size() == 3 && places[0].row == 0 && places[1].row == 0 && places[1].x == 120 &&
           places[2].row == 1 && places[2].x == 0);
     CHECK(flow({300}, 100, 20)[0].row == 0); // one too wide still takes the first row
+
+    // A window about as wide as tall (a foldable's inner screen, 552 x 532
+    // points sideways, 532 x 552 upright): its own layout in either look, at
+    // its own points, by its shape alone.
+    for (auto size : {std::pair<float, float>{552, 532}, {532, 552}, {852, 883}, {1000, 1000}}) {
+        CHECK(square_window(size.first, size.second));
+        for (bool skin : {true, false}) {
+            l = choose_look(size.first, size.second, skin);
+            CHECK(l.square && l.skinned == skin && !l.wide && l.scale == 1 &&
+                  l.width == size.first && l.height == size.second);
+        }
+    }
+    // Its bounds: 0.85 to 1.2 wide a height, the shorter side 480 or more.
+    CHECK(square_window(480, 480) && !square_window(479, 479));
+    CHECK(square_window(600, 500) && !square_window(605, 500)); // 1.2, 1.21
+    CHECK(!square_window(425, 500));                            // 0.85, the shorter side under 480
+    CHECK(square_window(510, 600) && !square_window(504, 600)); // 0.85, 0.84
+    // Phones, tablets, desktop windows and 21:9 keep their layouts.
+    for (auto size : {std::pair<float, float>{915, 412},
+                      {412, 915},
+                      {1280, 800},
+                      {800, 1280},
+                      {1194, 834},
+                      {834, 1194},
+                      {1440, 900},
+                      {1680, 720},
+                      {960, 640},
+                      {700, 400},
+                      {600, 800},
+                      {1000, 1250}}) {
+        CHECK(!square_window(size.first, size.second));
+        CHECK(!choose_look(size.first, size.second, true).square);
+    }
+    l = choose_look(1280, 800, true);
+    CHECK(l.skinned && l.wide && !l.square && l.scale == 1);
+    l = choose_look(960, 640, true);
+    CHECK(l.skinned && l.scale < 1 && !l.square);
+    // Its margins, 16 at the sides, 12 over and 14 under.
+    const Box c = square_content(552, 532);
+    CHECK(c.x == 16 && c.y == 12 && c.w == 520 && c.h == 506);
+    // A dialog: the window's width less 32 (640 at most), 60 % of its height
+    // or more, inside the margins, centred.
+    Box d = square_dialog(552, 532, 100);
+    CHECK(d.w == 520 && d.h >= 0.6f * 532 - 0.01f && d.x == 16 && d.y >= 12 &&
+          d.y + d.h <= 532 - 14 + 0.01f);
+    d = square_dialog(552, 532, 2000);
+    CHECK(d.h == 506 && d.y == 12);
+    d = square_dialog(1000, 1000, 2000);
+    CHECK(d.w == 640 && d.x == 180);
+    // Three cards across 520 points, 12 apart; each wide enough for a finger.
+    CHECK(square_card_width(520, 3) == (520.0f - 24) / 3 &&
+          square_card_width(520, 3) >= square::kTouch);
 }
 
 void test_text() {
@@ -450,6 +502,54 @@ void test_model_and_screens() {
     m.set_language("de");
     CHECK(language() == "de" || getenv("RECOMP_LAUNCHER_LANG"));
     CHECK(read_text(state, &text) && text.find("\"language\": \"de\"") != std::string::npos);
+    m.set_language("");
+
+    // A window about as wide as tall (Look::square): the games as cards, a
+    // tap on one picks it; Settings in sections, a tap on one shows its rows.
+    for (auto size : {std::pair<int, int>{552, 532}, {532, 552}, {1000, 1000}}) {
+        canvas.resize(size.first, size.second, true);
+        v.draw(canvas, 1);
+        CHECK(canvas.pixels()[3] == 255);
+    }
+    canvas.resize(552, 532, true);
+    m.select("alpha");
+    v.draw(canvas, 1);
+    // The third card's middle, found by moving down under the header.
+    const float card = square_card_width(552 - 2 * square::kSide, 3);
+    const float third = square::kSide + 2 * (card + square::kGap) + card / 2;
+    bool tapped = false;
+    for (float y = 60; y < 320 && !tapped; y += 4) {
+        if (!v.pointer(third, y))
+            continue;
+        v.draw(canvas, 1);
+        v.press(third, y);
+        v.release(third, y);
+        tapped = m.selected_id() == "gamma";
+        v.draw(canvas, 1);
+    }
+    CHECK(tapped);
+    // Settings: Graphics first; the last section (Language) lists the languages.
+    v.settings_ = true;
+    v.draw(canvas, 1);
+    CHECK(v.square_section_ == 0);
+    for (float y = 60; y < 500 && v.square_section_ != 2; y += 4)
+        if (v.pointer(60, y)) {
+            v.press(60, y);
+            v.release(60, y);
+            v.draw(canvas, 1);
+        }
+    CHECK(v.square_section_ == 2);
+    // A language's button sets it: found along the column's first row.
+    for (float x = 200; x < 540 && chosen_language() != "en"; x += 8)
+        if (v.pointer(x, 112)) {
+            v.press(x, 112);
+            v.release(x, 112);
+            v.draw(canvas, 1);
+        }
+    CHECK(chosen_language() == "en");
+    // Escape closes it, as in the other layouts.
+    v.key(SDLK_ESCAPE, 0);
+    CHECK(!v.settings_shown());
     m.set_language("");
     unsetenv("RECOMP_LAUNCHER_GAMES_DIR");
     unsetenv("RECOMP_LAUNCHER_SKIN");
