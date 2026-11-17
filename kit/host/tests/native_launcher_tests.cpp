@@ -535,6 +535,16 @@ void test_model_and_screens() {
         v.draw(canvas, 1);
     }
     CHECK(tapped);
+    // A tap's press and release come before any frame: the card stays drawn
+    // pressed a moment, then a frame without it is due once.
+    CHECK(v.flash_ == "game:gamma");
+    CHECK(!v.flash_over(v.flash_until_ - 1) && v.flash_over(v.flash_until_) && v.flash_.empty() &&
+          !v.flash_over(v.flash_until_ + 1000));
+    // Play pressed: the frame says the game is starting (drawn opaque).
+    v.starting_ = "Gamma";
+    v.draw(canvas, 1);
+    CHECK(canvas.pixels()[3] == 255);
+    v.starting_.clear();
     // Settings: Graphics first; the last section (Language) lists the languages.
     v.settings_ = true;
     v.draw(canvas, 1);

@@ -227,7 +227,7 @@ struct View::Ui {
         return v.hover_ == key;
     }
     bool pressed(const std::string &key) const {
-        return v.pressed_ == key && v.hover_ == key;
+        return (v.pressed_ == key && v.hover_ == key) || (!key.empty() && v.flash_ == key);
     }
     // Where what is drawn can be pressed: a scrolled list's rows hidden under
     // its header and footer cannot (w 0: anywhere).
@@ -3071,6 +3071,35 @@ void square_alert(Ui &u, const std::string &text) {
     u.v.cancel_action_ = ok;
 }
 
+// Play was pressed: the game takes a moment to come up, and the frame says
+// so till then, over the screen dimmed (the last the launcher shows).
+void starting_overlay(Ui &u, const std::string &name) {
+    const float W = u.look.width, H = u.look.height;
+    u.c.fill({0, 0, u.c.width(), u.c.height()}, rgbf(0, 0, 0, 0.6f));
+    const std::string text = t("launching", {{"name", name}});
+    const bool sheet = u.look.square, parchment = !sheet && u.skin;
+    const Style st{Face::Menu, 26,
+                   parchment ? skin_color::navy
+                   : sheet   ? sq_color::gold
+                             : theme::text};
+    const float w = std::min(520.0f, W - 48);
+    auto ls = u.wrap(text, st, w - 64);
+    if (ls.size() > 3)
+        ls.resize(3);
+    const float h = u.height(ls.size(), st) + 72;
+    const float x = (W - w) / 2, y = (H - h) / 2;
+    if (sheet) {
+        sq_sheet(u, "starting", x, y, w, h);
+    } else if (parchment) {
+        u.nine((*u.skin)[Tex::Parchment], x, y, w, h, 22, 22, 22, 22);
+    } else {
+        const Rect r = u.sp.r(x, y, w, h);
+        u.c.rounded(r, int(16 * u.sp.s), alpha(theme::ink, 0.96f));
+        u.c.rounded(r, int(16 * u.sp.s), alpha(theme::gold, 0.6f), 1);
+    }
+    u.lines(x + 32, y + 36, w - 64, ls, st, 0.5f);
+}
+
 // What a drag over the window shows: where to let go and what happens.
 void drop_overlay(Ui &u) {
     const float W = u.look.width, H = u.look.height;
@@ -3134,7 +3163,7 @@ bool View::make_layer(Layer &l, const std::string &key, int w, int h, bool bgra,
 // theirs, and each frame only the scroll and the hit regions moved.
 bool View::draw_layered(Canvas &canvas, float density) {
     if (!settings_ || !model_.has_scanned() || model_.importing() || model_.gog_shown() ||
-        !model_.notice().empty() || drag_ || menu_)
+        !model_.notice().empty() || drag_ || menu_ || !starting_.empty())
         return false;
     const float W = float(canvas.width()) / density, H = float(canvas.height()) / density;
     const std::shared_ptr<const Skin> skin = model_.skin();
@@ -3153,7 +3182,7 @@ bool View::draw_layered(Canvas &canvas, float density) {
     snprintf(rkey, sizeof rkey, "%dx%d%s %.3f %llu %p %d %s|%s", canvas.width(), canvas.height(),
              canvas.bgra() ? "b" : "r", double(density), (unsigned long long)epoch_,
              static_cast<const void *>(skin.get()), square_section_, hover_.c_str(),
-             pressed_.c_str());
+             (pressed_ + "/" + flash_).c_str());
     // How far the rows scroll: measured once per state of theirs.
     if (rows_key_ != rkey) {
         const float keep = modal_scroll_;
@@ -3410,6 +3439,8 @@ void View::draw(Canvas &canvas, float density) {
     }
     if (drag_ && !model_.importing())
         drop_overlay(window);
+    if (!starting_.empty())
+        starting_overlay(window, starting_);
 }
 
 const View::Region *View::at(float x, float y) const {
@@ -3450,8 +3481,18 @@ bool View::release(float x, float y) {
         // Copied: the action may redraw, which replaces the regions.
         const std::function<void()> action = r->action;
         changed();
+        flash_ = r->key;
+        flash_until_ = SDL_GetTicks() + 160;
         action();
     }
+    return true;
+}
+
+bool View::flash_over(uint64_t now) {
+    if (flash_.empty() || now < flash_until_)
+        return false;
+    flash_.clear();
+    changed(); // a screen kept under a dialog showed it pressed
     return true;
 }
 

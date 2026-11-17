@@ -71,6 +71,18 @@ class View {
     }
     // The buttons Return and Escape press on the screen drawn last.
     std::function<void()> default_action_, cancel_action_;
+    // A button let go of stays drawn pressed a moment: a tap's press and
+    // release come in one batch of events, before any frame shows the press.
+    // Its key, and until when (SDL_GetTicks).
+    std::string flash_;
+    uint64_t flash_until_ = 0;
+    // True once when the flash has run out (at `now`, SDL_GetTicks): a frame
+    // without it is due.
+    bool flash_over(uint64_t now);
+    // Play was pressed: the game's name while the frame says it is starting
+    // (the bridge shows that frame before it hands over; the game takes a
+    // moment to come up).
+    std::string starting_;
 
     // GPU layers, when the presenter composes them (layering_, set by it): a
     // square window's settings rows are drawn once into a picture of their

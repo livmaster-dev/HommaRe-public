@@ -298,6 +298,14 @@
   instead of shrinking to fit its height: in a phone held sideways the
   settings were a narrow strip of small type. They shrink at most a tenth
   to spare a scroll, never below what the width allows.
+- The launcher's Play says it was pressed: the frame that hands over to the
+  game shows the button pressed and, over the screen dimmed, "Starting
+  <game>…" (a new text in all ten languages); the launcher shows it before
+  it lets the game start, which takes a few seconds to draw its first
+  frame. Before, a tap went straight to the game, the press never drawn,
+  and the launcher stood still meanwhile as if nothing had happened. Any
+  button let go of stays drawn pressed for 160 ms: a tap's press and
+  release come in one batch of events, before a frame could show them.
 - The launcher in a window about as wide as tall (0.85 to 1.2 wide a height,
   the shorter side 480 points or more: a foldable's opened screen) has a
   layout of its own, at the window's own points, drawn as the game's menus
