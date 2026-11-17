@@ -124,6 +124,12 @@ struct Session {
         // composes them; RECOMP_LAUNCHER_LAYERS=0 draws it all on the CPU.
         static const bool layers_off = env("RECOMP_LAUNCHER_LAYERS") == "0";
         view->layering_ = presenter.device != nullptr && !layers_off;
+        // What the system keeps clear (a camera's cutout), in the launcher's points.
+        if (SDL_Rect safe{}; SDL_GetWindowSafeArea(window, &safe) && safe.w > 0 && safe.h > 0) {
+            const float k = coords() / density();
+            view->safe_ = {float(safe.x) * k, float(safe.y) * k, float(w - safe.x - safe.w) * k,
+                           float(h - safe.y - safe.h) * k};
+        }
         view->draw(canvas, density());
         const double t1 = frame_log ? seconds() : 0;
         const View::Layers &l = view->layers_;

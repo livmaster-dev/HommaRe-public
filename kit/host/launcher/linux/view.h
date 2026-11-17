@@ -6,6 +6,7 @@
 // what the last frame drew.
 #pragma once
 #include "../launcher_canvas.h"
+#include "layout.h"
 #include "model.h"
 
 #include <cstdint>
@@ -52,6 +53,12 @@ class View {
     // progress: the first step of the install under way, a Progress::Phase
     // (-1 none yet).
     int square_section_ = 0, progress_first_ = -1;
+    // What the system keeps clear of the window (its camera's cutout), in
+    // points: the bridge sets it from the window's safe area.
+    Insets safe_;
+    // The square settings' box, and the state it was measured for.
+    Box square_box_;
+    std::string square_box_key_;
     // Under a dialog the screen does not change while the dialog scrolls:
     // drawn once with the dialog's dim, kept, and copied while its key holds.
     // The key takes `epoch_`, which anything that may change the screen

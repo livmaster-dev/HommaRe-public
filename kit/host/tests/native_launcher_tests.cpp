@@ -344,16 +344,21 @@ void test_layout() {
     CHECK(l.skinned && l.wide && !l.square && l.scale == 1);
     l = choose_look(960, 640, true);
     CHECK(l.skinned && l.scale < 1 && !l.square);
-    // Its margins, 16 at the sides, 12 over and 14 under.
-    const Box c = square_content(552, 532);
+    // Its margins, 16 at the sides, 12 over and 14 under, and what the
+    // system keeps clear (a camera's cutout) besides.
+    Box c = square_content(552, 532);
     CHECK(c.x == 16 && c.y == 12 && c.w == 520 && c.h == 506);
+    c = square_content(552, 532, {0, 30, 24, 0});
+    CHECK(c.x == 16 && c.y == 42 && c.w == 496 && c.h == 476);
     // A dialog: the window's width less 32 (640 at most), 60 % of its height
-    // or more, inside the margins, centred.
+    // or more, 16 clear of the margins over and under it, centred.
     Box d = square_dialog(552, 532, 100);
     CHECK(d.w == 520 && d.h >= 0.6f * 532 - 0.01f && d.x == 16 && d.y >= 12 &&
           d.y + d.h <= 532 - 14 + 0.01f);
     d = square_dialog(552, 532, 2000);
-    CHECK(d.h == 506 && d.y == 12);
+    CHECK(d.h == 506 - 2 * square::kAir && d.y == 12 + square::kAir);
+    d = square_dialog(552, 532, 2000, {0, 30, 0, 0});
+    CHECK(d.y == 42 + square::kAir && d.y + d.h == 532 - 14 - square::kAir);
     d = square_dialog(1000, 1000, 2000);
     CHECK(d.w == 640 && d.x == 180);
     // Three cards across 520 points, 12 apart; each wide enough for a finger.
@@ -514,11 +519,13 @@ void test_model_and_screens() {
     canvas.resize(552, 532, true);
     m.select("alpha");
     v.draw(canvas, 1);
-    // The third card's middle, found by moving down under the header.
+    // The third card's middle, found by moving down under the header (its
+    // buttons end 76 points down: the margin, the air over it, 48).
     const float card = square_card_width(552 - 2 * square::kSide, 3);
     const float third = square::kSide + 2 * (card + square::kGap) + card / 2;
     bool tapped = false;
-    for (float y = 60; y < 320 && !tapped; y += 4) {
+    v.leave();
+    for (float y = 90; y < 330 && !tapped; y += 4) {
         if (!v.pointer(third, y))
             continue;
         v.draw(canvas, 1);
@@ -541,9 +548,9 @@ void test_model_and_screens() {
     CHECK(v.square_section_ == 2);
     // A language's button sets it: found along the column's first row.
     for (float x = 200; x < 540 && chosen_language() != "en"; x += 8)
-        if (v.pointer(x, 112)) {
-            v.press(x, 112);
-            v.release(x, 112);
+        if (v.pointer(x, 130)) {
+            v.press(x, 130);
+            v.release(x, 130);
             v.draw(canvas, 1);
         }
     CHECK(chosen_language() == "en");

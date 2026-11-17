@@ -38,18 +38,19 @@ float modal_scale(float width, float height, float natural_width, float natural_
                     std::min({1.0f, (width - 32) / natural_width, (height - 32) / natural_height}));
 }
 
-Box square_content(float width, float height) {
+Box square_content(float width, float height, Insets safe) {
     using namespace square;
-    return {kSide, kTop, std::max(0.0f, width - 2 * kSide),
-            std::max(0.0f, height - kTop - kBottom)};
+    return {kSide + safe.l, kTop + safe.t, std::max(0.0f, width - 2 * kSide - safe.l - safe.r),
+            std::max(0.0f, height - kTop - kBottom - safe.t - safe.b)};
 }
 
-Box square_dialog(float width, float height, float natural) {
-    const Box c = square_content(width, height);
+Box square_dialog(float width, float height, float natural, Insets safe) {
+    using namespace square;
+    const Box c = square_content(width, height, safe);
     Box b;
-    b.w = std::min(640.0f, width - 2 * square::kSide);
-    b.h = std::min(c.h, std::max(natural, 0.6f * height));
-    b.x = (width - b.w) / 2;
+    b.w = std::min(640.0f, c.w);
+    b.h = std::max(std::min(c.h, 0.6f * height), std::min(natural, c.h - 2 * kAir));
+    b.x = c.x + (c.w - b.w) / 2;
     b.y = c.y + (c.h - b.h) / 2;
     return b;
 }
