@@ -410,6 +410,12 @@
   text on a Pixel Fold in performance mode). Its 3D is resolved at the end of
   each pass, so it splits like any other; the interface draws single-sampled
   at full size. Metal never excluded it.
+- PGO on Android: `tools/build_app.py --target android --pgo generate`
+  instruments the base game's translation and links the profile runtime into
+  libmain.so; the host names the profile `<files>/pgo/base-<pid>.profraw` and
+  writes it as the app goes to the background and every 30 seconds (an app
+  the system closes never exits cleanly). `--pgo <merged>.profdata` builds
+  with it.
 
 ## Guest threads get the stack they ask for
 

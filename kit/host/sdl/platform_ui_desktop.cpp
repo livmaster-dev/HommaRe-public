@@ -340,9 +340,11 @@ SDL_Window *platform_ui_create_window(const char *title, int window_w, int windo
 // frame that saves (recomp_app_background). The activity asks instead, from
 // its onPause before SDL hears of the pause (RecompActivity.onPause), with
 // this copy's function (a game module has its own host), and waits there.
+void host_pgo_write(); // sdl/main.cpp: an instrumented build's profile
 namespace {
 void pause_save() {
     recomp_app_background();
+    host_pgo_write();
 }
 
 void hand_over_pause_save() {

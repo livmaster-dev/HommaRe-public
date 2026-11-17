@@ -3025,9 +3025,48 @@ void follow_screen() {
     post(0x0005 /* WM_SIZE */, 0 /* SIZE_RESTORED */, (uint32_t(lh) << 16) | (uint32_t(lw) & 0xffff));
 }
 
+// An instrumented build (RECOMP_PGO=generate, Android): the profile runtime
+// writes at a clean exit, which an app the system closes never makes, so it
+// is named into the app's files (<files>/pgo/<pid>.profraw) and written as
+// the app goes to the background (platform_ui_desktop.cpp pause_save) and
+// every 30 seconds. Nothing in a plain build: the runtime is not there.
+extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
+extern "C" void __llvm_profile_set_filename(const char *) __attribute__((weak));
+void host_pgo_name(const std::string &data_root) {
+    if (!__llvm_profile_set_filename)
+        return;
+    static std::string name;
+    const std::string dir = data_root + "/pgo";
+    os_mkdir(dir.c_str());
+    name = dir + "/base-%p.profraw";
+    __llvm_profile_set_filename(name.c_str());
+    fprintf(stderr, "[pgo] profile to %s\n", name.c_str());
+}
+void host_pgo_write() {
+    if (!__llvm_profile_write_file)
+        return;
+    const int r = __llvm_profile_write_file();
+    static int told;
+    if (told++ < 3)
+        fprintf(stderr, "[pgo] profile written (%d)\n", r);
+}
+static void pgo_tick() {
+    if (!__llvm_profile_write_file)
+        return;
+    static uint64_t next = 0;
+    const uint64_t now = os_monotonic_ns();
+    if (!next)
+        next = now + 30000000000ull;
+    if (now >= next) {
+        next = now + 30000000000ull;
+        host_pgo_write();
+    }
+}
+
 void pump() {
     if (!on_host_thread())
         return;
+    pgo_tick();
     // First: anything an idle slice decoded but could not apply. This thread
     // reached here through the guest's own clock read, so it holds the baton
     // and a mod callback dispatched from here is serialised against every
@@ -3867,6 +3906,7 @@ int main(int argc, char **argv) {
     } else {
         const std::string data_root = external;
         recomp_env_apply_file((data_root + "/switches.txt").c_str());
+        host_pgo_name(data_root);
         const char *profile = recomp_env("PROFILE_DIR");
         if (!profile || !*profile)
             os_setenv("RECOMP_PROFILE_DIR", (data_root + "/profile").c_str());

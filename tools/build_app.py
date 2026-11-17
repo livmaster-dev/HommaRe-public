@@ -98,6 +98,9 @@ def build_android(args):
                 cmd.append("--release")
             if args.jobs:
                 cmd += ["--jobs", str(args.jobs)]
+            # The base game's translation only: the profile is the base game's.
+            if args.pgo and game == ROOT:
+                cmd += ["--pgo", args.pgo]
             print("+ " + " ".join(cmd), flush=True)
             subprocess.run(cmd, cwd=ROOT, check=True)
     project = built_app(ROOT / "build", load_game(ROOT)[1], "android")
@@ -126,6 +129,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--target", choices=("app", "ios-sim", "ios", "android"), default="app")
     p.add_argument("--jobs", type=int, help="passed to kit/tools/build.py")
+    p.add_argument("--pgo", default="", metavar="generate|PROFDATA",
+                   help="Android: the base game's translation instrumented (generate) or "
+                        "optimized with a merged profile (kit/tools/build.py --pgo)")
     p.add_argument("--game", type=Path, action="append", default=[],
                    help="an install to compare the app with (tools/check_bundle.py --game)")
     p.add_argument("--overlay", action="store_true",
