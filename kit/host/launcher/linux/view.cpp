@@ -2003,50 +2003,57 @@ const Image &sq_grain(View &v) {
     return v.cache_.emplace("slate-grain", std::move(img)).first->second;
 }
 
-void sq_slate(Ui &u) {
+// The slate as a picture `w` x `h` pixels: what the panels are filled with,
+// as the game's menus fill theirs (native-screens SlateFill); made once per
+// size.
+const Image &sq_slate(View &v, int w, int h) {
     char key[64];
-    snprintf(key, sizeof key, "slate:%dx%d", u.c.width(), u.c.height());
-    auto it = u.v.cache_.find(key);
-    if (it == u.v.cache_.end()) {
-        for (auto old = u.v.cache_.begin(); old != u.v.cache_.end();)
-            old = old->first.compare(0, 6, "slate:") == 0 ? u.v.cache_.erase(old) : std::next(old);
-        const Image &grain = sq_grain(u.v);
-        const int W = u.c.width(), H = u.c.height();
-        Image img;
-        img.w = W;
-        img.h = H;
-        img.px.resize(size_t(W) * size_t(H) * 4);
-        const float cx = 0.5f * float(W), cy = 0.4f * float(H);
-        const float far = std::hypot(std::max(cx, float(W) - cx), std::max(cy, float(H) - cy));
-        for (int y = 0; y < H; ++y) {
-            // #3A3D41, #2B2D30 halfway, #1C1D20 at the foot.
-            const float t = float(y) / float(std::max(1, H - 1));
-            const float k = t < 0.5f ? t * 2 : (t - 0.5f) * 2;
-            const float g0[3] = {0x3a, 0x3d, 0x41}, g1[3] = {0x2b, 0x2d, 0x30},
-                        g2[3] = {0x1c, 0x1d, 0x20};
-            float row[3];
-            for (int i = 0; i < 3; ++i)
-                row[i] = t < 0.5f ? g0[i] + (g1[i] - g0[i]) * k : g1[i] + (g2[i] - g1[i]) * k;
-            const uint8_t *gr = &grain.px[size_t(y % grain.h) * size_t(grain.w) * 4];
-            uint8_t *out = &img.px[size_t(y) * size_t(W) * 4];
-            for (int x = 0; x < W; ++x) {
-                const uint8_t *g = gr + size_t(x % grain.w) * 4;
-                const float ga = float(g[3]) / 255;
-                // The vignette: clear to 45 % of the way to the farthest
-                // corner, #08090A at 0.6 there.
-                const float d = std::hypot(float(x) - cx, float(y) - cy) / far;
-                const float va = d <= 0.45f ? 0 : 0.6f * std::min(1.0f, (d - 0.45f) / 0.55f);
-                for (int i = 0; i < 3; ++i) {
-                    float c = row[i] * (1 - ga) + float(g[i]);
-                    c = c * (1 - va) + 9 * va;
-                    out[size_t(x) * 4 + size_t(i)] = uint8_t(std::clamp(c, 0.0f, 255.0f));
-                }
-                out[size_t(x) * 4 + 3] = 255;
+    snprintf(key, sizeof key, "slate:%dx%d", w, h);
+    auto it = v.cache_.find(key);
+    if (it != v.cache_.end())
+        return it->second;
+    // A window's few panels have a few sizes; a new window, new ones.
+    size_t kept = 0;
+    for (const auto &c : v.cache_)
+        kept += c.first.compare(0, 6, "slate:") == 0;
+    if (kept > 16)
+        for (auto old = v.cache_.begin(); old != v.cache_.end();)
+            old = old->first.compare(0, 6, "slate:") == 0 ? v.cache_.erase(old) : std::next(old);
+    const Image &grain = sq_grain(v);
+    const int W = std::max(1, w), H = std::max(1, h);
+    Image img;
+    img.w = W;
+    img.h = H;
+    img.px.resize(size_t(W) * size_t(H) * 4);
+    const float cx = 0.5f * float(W), cy = 0.4f * float(H);
+    const float far = std::hypot(std::max(cx, float(W) - cx), std::max(cy, float(H) - cy));
+    for (int y = 0; y < H; ++y) {
+        // #3A3D41, #2B2D30 halfway, #1C1D20 at the foot.
+        const float t = float(y) / float(std::max(1, H - 1));
+        const float k = t < 0.5f ? t * 2 : (t - 0.5f) * 2;
+        const float g0[3] = {0x3a, 0x3d, 0x41}, g1[3] = {0x2b, 0x2d, 0x30},
+                    g2[3] = {0x1c, 0x1d, 0x20};
+        float row[3];
+        for (int i = 0; i < 3; ++i)
+            row[i] = t < 0.5f ? g0[i] + (g1[i] - g0[i]) * k : g1[i] + (g2[i] - g1[i]) * k;
+        const uint8_t *gr = &grain.px[size_t(y % grain.h) * size_t(grain.w) * 4];
+        uint8_t *out = &img.px[size_t(y) * size_t(W) * 4];
+        for (int x = 0; x < W; ++x) {
+            const uint8_t *g = gr + size_t(x % grain.w) * 4;
+            const float ga = float(g[3]) / 255;
+            // The vignette: clear to 45 % of the way to the farthest
+            // corner, #08090A at 0.6 there.
+            const float d = std::hypot(float(x) - cx, float(y) - cy) / far;
+            const float va = d <= 0.45f ? 0 : 0.6f * std::min(1.0f, (d - 0.45f) / 0.55f);
+            for (int i = 0; i < 3; ++i) {
+                float c = row[i] * (1 - ga) + float(g[i]);
+                c = c * (1 - va) + 9 * va;
+                out[size_t(x) * 4 + size_t(i)] = uint8_t(std::clamp(c, 0.0f, 255.0f));
             }
+            out[size_t(x) * 4 + 3] = 255;
         }
-        it = u.v.cache_.emplace(key, std::move(img)).first;
     }
-    u.c.image(it->second, {0, 0, u.c.width(), u.c.height()});
+    return v.cache_.emplace(key, std::move(img)).first->second;
 }
 
 // A texture's strips packed together (the cols and rows kept, in texels),
@@ -2088,7 +2095,7 @@ void sq_nine(Ui &u, const Image &img, Rect r, int top, int left, int bottom, int
     u.c.nine_slice(img, r, top, left, bottom, right, k * u.sp.s, opacity, blend, middle);
 }
 
-// The parchment sheet with its slate middle: the cards, the panels, the
+// The parchment sheet's frame round the slate: the cards, the panels, the
 // dialogs. With `shadow`, it casts one.
 void sq_sheet(Ui &u, const char *key, float x, float y, float w, float h, bool shadow = true) {
     const Rect r = u.sp.r(x, y, w, h);
@@ -2099,22 +2106,24 @@ void sq_sheet(Ui &u, const char *key, float x, float y, float w, float h, bool s
                 c.nine_slice(u.white(sheet), b, 36, 36, 34, 30, 0.55f * u.sp.s);
             });
         // Its middle holds the profile screen's list and scroll bar: the
-        // border alone, over a clean patch of its slate stretched to fill
-        // it (Kit.sheetFill in native-screens/GameKit.swift).
+        // border alone, over the slate, a little under its inner edge.
         const float k = 0.55f * u.sp.s;
         const int l = int(std::lround(36 * k)), t = int(std::lround(36 * k));
         const int rr = int(std::lround(30 * k)), b = int(std::lround(34 * k));
-        if (r.w > l + rr && r.h > t + b)
-            u.c.image(sheet, {r.x + l - 2, r.y + t - 2, r.w - l - rr + 4, r.h - t - b + 4}, 255,
-                      Blend::Over,
-                      {50, 42, std::min(280, sheet.w - 50), std::min(86, sheet.h - 42)});
+        if (r.w > l + rr && r.h > t + b) {
+            const Rect in{r.x + l - 2, r.y + t - 2, r.w - l - rr + 4, r.h - t - b + 4};
+            u.c.image(sq_slate(u.v, in.w, in.h), in);
+        }
         sq_nine(u, sheet, r, 36, 36, 34, 30, 0.55f, false);
         return;
     }
     if (shadow)
         u.c.shadow({r.x, r.y + int(8 * u.sp.s), r.w, r.h}, int(16 * u.sp.s), rgbf(0, 0, 0, 0.5f));
-    u.c.rounded(r, int(6 * u.sp.s), {{0, rgb(0x4a4642)}, {1, rgb(0x3a3632)}});
-    u.c.rounded(r, int(6 * u.sp.s), rgb(0xd9a865), std::max(2, int(5 * u.sp.s)));
+    const int in = std::max(2, int(5 * u.sp.s));
+    u.c.rounded(r, int(6 * u.sp.s), rgb(0x2b2d30));
+    u.c.image(sq_slate(u.v, r.w - 2 * in, r.h - 2 * in),
+              {r.x + in, r.y + in, r.w - 2 * in, r.h - 2 * in});
+    u.c.rounded(r, int(6 * u.sp.s), rgb(0xd9a865), in);
     u.c.rounded(r, int(6 * u.sp.s), rgb(0x7a4f24), std::max(1, int(1.2f * u.sp.s)));
 }
 
@@ -2391,10 +2400,11 @@ void sq_card(Ui &u, const Entry &e, float x, float y, float w, float h) {
     if (u.hovered(key) && !selected)
         u.c.rounded(u.sp.r(x + 4, y + 4, w - 8, h - 8), int(6 * u.sp.s),
                     rgbf(1, 0.95f, 0.8f, 0.06f));
-    const float ix = x + kSheetL - 4, iw = w - kSheetL - kSheetR + 6;
+    // Inside the sheet's border: the splash, the title, the state.
+    const float ix = x + kSheetL + 1, iw = w - kSheetL - kSheetR - 2;
     // The splash, in the quest name's frame.
-    const float art_h = std::clamp(h * 0.44f, 56.0f, 120.0f);
-    const float ay = y + kSheetT - 6;
+    const float art_h = std::clamp(h * 0.40f, 56.0f, 120.0f);
+    const float ay = y + kSheetT - 2;
     const Rect art = u.sp.r(ix + 3, ay + 3, iw - 6, art_h - 6);
     const int dim = e.state.kind == GameState::NotFound ? 150 : 255;
     if (e.art)
@@ -2410,7 +2420,7 @@ void sq_card(Ui &u, const Entry &e, float x, float y, float w, float h) {
     // the state at the foot.
     const auto status = sq_status(e);
     const Style sst = sq_text(13, status.second);
-    const float foot = y + h - kSheetB + 2 - u.line(sst);
+    const float foot = y + h - kSheetB - u.line(sst);
     const float ty = ay + art_h + 6;
     Style title = sq_title(19);
     std::vector<std::string> tl = u.wrap(e.spec.title.text(), title, iw);
@@ -2524,7 +2534,8 @@ float sq_details(Ui &u, const Entry &e, float x, float y, float w, float h, bool
 
 // The legal line under everything; its height.
 float sq_legal(Ui &u, float x, float y, float w, bool draw) {
-    const Style st = sq_text(12, sq_color::legal);
+    Style st = sq_text(12, sq_color::legal);
+    st.shadow = rgbf(0, 0, 0, 0.85f); // on the game's picture
     std::string text = u.m.config().legal.empty() ? t("defaultLegal") : u.m.config().legal.text();
     if (const std::string v = version_text(); !v.empty())
         text += " · " + v;
@@ -2554,26 +2565,45 @@ void square_main(Ui &u) {
     v.scroll_max_ = 0; // nothing of it scrolls
     const Box c = sq_area(u);
     const Style name = sq_title(30);
-    const Style caps = sq_caps();
+    Style caps = sq_caps();
+    caps.shadow = rgbf(0, 0, 0, 0.85f); // on the game's picture
     const float legal_h = sq_legal(u, 0, 0, c.w - 4, false);
     const Entry *e = m.selected();
     // The cards take what the panel leaves (160 to 210 points); the panel
     // grows to show the blurb only where they still have their 210.
     const float lean = e ? std::max(140.0f, sq_details(u, *e, 0, 0, c.w, 0, false, false)) : 0;
     const float full = e ? std::max(lean, sq_details(u, *e, 0, 0, c.w, 0, false)) : 0;
-    const float others = kTouch + 10 + u.line(caps) + 8 + kGap + 10 + legal_h;
+    // The game's logo at the top (the app's name without the game's look):
+    // up to 56 points tall, the header as tall as it.
+    const float buttons = 2 * kTouch + 8;
+    const Image *logo = u.skin && u.skin->has(Tex::Logo) ? &(*u.skin)[Tex::Logo] : nullptr;
+    float logo_w = 0, logo_h = 0;
+    if (logo) {
+        const float k = std::min((c.w - buttons - 16) / float(logo->w), 56.0f / float(logo->h));
+        logo_w = float(logo->w) * k;
+        logo_h = float(logo->h) * k;
+    }
+    const float head = std::max(kTouch, logo_h);
+    const float others = head + 10 + u.line(caps) + 8 + kGap + 10 + legal_h;
     const float card_h = std::clamp(c.h - 2 * kAir - others - lean, 160.0f, 210.0f);
     const float details_h = std::clamp(c.h - 2 * kAir - others - card_h, lean, full);
     const float block = others + card_h + details_h;
     float y = c.y + std::max(0.0f, (c.h - block) / 2);
-    // The app's name in gold, the buttons at the trailing edge.
-    u.say(c.x + 2, y + (kTouch - u.line(name)) / 2, u.fit(m.title(), name, c.w - 2 * kTouch - 24),
-          name);
-    sq_icon_button(u, c.x + c.w - kTouch, y, Glyph::Download, "menu:install",
+    // The logo (or the app's name in gold), the buttons at the trailing edge.
+    if (logo) {
+        const Rect box = u.sp.r(c.x, y + (head - logo_h) / 2, logo_w, logo_h);
+        u.cast("sqlogo", box, 6, 3, 0.6f, [&](Canvas &cv, Rect r) { cv.image(u.white(*logo), r); });
+        u.c.image(*logo, box);
+    } else {
+        u.say(c.x + 2, y + (head - u.line(name)) / 2, u.fit(m.title(), name, c.w - buttons - 16),
+              name);
+    }
+    const float by = y + (head - kTouch) / 2;
+    sq_icon_button(u, c.x + c.w - kTouch, by, Glyph::Download, "menu:install",
                    [&m] { install_start(m); });
-    sq_icon_button(u, c.x + c.w - 2 * kTouch - 8, y, Glyph::Gear, "menu:settings",
+    sq_icon_button(u, c.x + c.w - buttons, by, Glyph::Gear, "menu:settings",
                    [&v] { v.settings_ = true; });
-    y += kTouch + 10;
+    y += head + 10;
     u.say(c.x + 2, y, u.fit(t("chooseGame"), caps, c.w), caps);
     y += u.line(caps) + 8;
     const auto &entries = m.entries();
@@ -3306,7 +3336,11 @@ void View::draw(Canvas &canvas, float density) {
                  double(scroll_));
     if (!over || underlay_key_ != key || !canvas.restore(underlay_)) {
         if (look.square) {
-            sq_slate(u);
+            // The game's own picture behind, as in the other layouts.
+            if (u.skin)
+                skin_backdrop(u, e);
+            else
+                flat_backdrop(u, e);
             square_main(u);
         } else if (u.skin) {
             skin_backdrop(u, e);
