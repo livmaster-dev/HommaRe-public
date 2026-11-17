@@ -43,6 +43,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
@@ -102,7 +104,18 @@ object Theme {
         font("Alegreya-Italic-Variable.ttf", 400)?.let { bodyFamily = it }
         font("Alegreya-Italic-Variable.ttf", 500)?.let { mediumFamily = it }
         font("Alegreya-Italic-Variable.ttf", 700)?.let { boldFamily = it }
+        grain = try {
+            context.assets.open("native-screens-art/slate-grain-256.png").use {
+                android.graphics.BitmapFactory.decodeStream(it)?.asImageBitmap()
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
+
+    /** The slate backdrop's grain tile (SlateBackdrop), from the app's assets; none in an app without it. */
+    var grain: ImageBitmap? = null
+        private set
 
     fun heading(size: Int, color: Color = gold) = TextStyle(fontFamily = headingFamily, fontSize = size.sp, color = color)
     fun body(size: Int, color: Color = text, weight: Int = 400) = TextStyle(

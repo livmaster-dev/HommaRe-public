@@ -55,6 +55,13 @@ class ScreenStore {
         private set
     /** The Back actions composed (BackAction), the last one up answers the system Back. */
     val backs = mutableListOf<State<() -> Unit>>()
+    /** Whether the gray slate lies behind the view (SlateBackdrop): see backdrop. */
+    var slate by mutableStateOf(false)
+        private set
+    /** Whether a game is being played: a screen only met there came last, not the main menu. */
+    private var playing = false
+    /** Whether the view stayed up since the last document: a question then lies over its screen. */
+    private var up = false
 
     fun load(json: String) {
         val o = try {
@@ -70,6 +77,7 @@ class ScreenStore {
             println("[screens] no view for $id")
             doc = null
             screen = ""
+            slate = false
             return
         }
         if (System.getProperty("recomp.screens.trace") != null || android.system.Os.getenv("RECOMP_TRACE_NATIVE_SCREENS") != null)
@@ -79,6 +87,40 @@ class ScreenStore {
             serial++
         screen = id
         doc = o
+        slate = backdrop(id, o)
+        up = true
+    }
+
+    /** The view hidden (NativeScreens.hide): what comes next lies over the game's own picture. */
+    fun hidden() {
+        up = false
+    }
+
+    /**
+     * Behind the front end's screens the game leaves its own art, stretched to
+     * the window's shape (a 16:9 sunset pulled square on a folding screen): the
+     * slate there, except under the main menu's first panel, whose 3D scene is
+     * the game's welcome. Over the map or a battle the game's picture stays
+     * (its 3D keeps the window's shape): the gear's menu, saving, the skill
+     * wheel, and loading or the options when a game is on. A question or the
+     * profile's name keeps what lay under it: the slate only straight over a
+     * screen with it, without the view hidden between.
+     */
+    private fun backdrop(id: String, o: JSONObject): Boolean = when (id) {
+        "main_menu" -> {
+            playing = false
+            o.optString("panel", "main") !in setOf("main", "")
+        }
+        "esc_menu", "save_game", "skill_wheel" -> {
+            playing = true
+            false
+        }
+        "load_game", "options" -> !playing
+        "question", "profile_name" -> up && slate
+        else -> {
+            playing = false
+            true
+        }
     }
 
     /** A command to the game: {"do": verb, ...args}; a tick felt unless it only follows typing. */
@@ -152,8 +194,11 @@ object Screens {
 fun ScreenRoot(store: ScreenStore) {
     CompositionLocalProvider(LocalStore provides store) {
         // Takes every touch that misses the panels, so none reaches the screen
-        // the game keeps undrawn; clear, so the scene shows behind.
+        // the game keeps undrawn; clear, so the scene shows behind, or the
+        // slate where the game's art would be stretched (ScreenStore.backdrop).
         Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+            if (store.slate)
+                SlateBackdrop()
             val doc = store.doc
             val view = Screens.views[store.screen]
             if (doc != null && view != null)
@@ -220,6 +265,7 @@ object NativeScreens {
     @JvmStatic
     fun hide() {
         shown = false
+        store.hidden()
         val v = view ?: return
         v.animate().cancel()
         v.animate().alpha(0f).setDuration(120).withEndAction {
