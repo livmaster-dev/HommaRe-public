@@ -338,6 +338,12 @@
   reported on every present) no longer makes the swapchain again; the
   compositor rotates the picture as before. Each new swapchain is logged with
   the surface's transform (at 1, 2, 4, 8, ... of them).
+- The launcher on a touch screen: a finger's drag scrolls the page pixel for
+  pixel (it moved in whole wheel lines, about 100 pixels a step). Under a
+  dialog (settings, GOG, an install) the screen and its dim are drawn once
+  and copied while nothing changes them (View::changed: an action, a key,
+  the model's news): the settings scroll in 8.5 ms a frame instead of 25 on
+  a Mac at 2076x2075, the same pixels.
 
 ## Guest threads get the stack they ask for
 

@@ -1936,15 +1936,44 @@ void View::draw(Canvas &canvas, float density) {
               u.skin};
     window.look.width = W;
     window.look.height = H;
-    if (u.skin) {
-        skin_backdrop(u, e);
-        skin_wide(u);
-    } else {
-        flat_backdrop(u, e);
-        if (look.wide)
-            flat_wide(u);
-        else
-            flat_narrow(u);
+    // The dialog over the screen, if any, and the dim it lays over it.
+    const bool importing = bool(model_.importing());
+    const char *over = importing                ? "import"
+                       : model_.gog_shown()     ? "gog"
+                       : settings_ && !u.skin   ? "flatsettings"
+                       : settings_              ? "settings"
+                                                : nullptr;
+    const bool brown = u.skin && (importing || (settings_ && !model_.gog_shown()));
+    const Color dim = brown ? rgbf(0.063f, 0.031f, 0.012f, 0.62f) : rgbf(0, 0, 0, 0.55f);
+    const bool dims = over && !(importing && !u.skin);
+    // The screen under a dialog is the same from frame to frame while the
+    // dialog scrolls: kept once drawn (the dialog covers its buttons).
+    char key[160] = "";
+    if (over)
+        snprintf(key, sizeof key, "%s %dx%d%s %.3f %llu %p %p %.2f", over, canvas.width(),
+                 canvas.height(), canvas.bgra() ? "b" : "r", double(density), (unsigned long long)epoch_,
+                 static_cast<const void *>(skin.get()), static_cast<const void *>(e),
+                 double(scroll_));
+    if (!over || underlay_key_ != key || !canvas.restore(underlay_)) {
+        if (u.skin) {
+            skin_backdrop(u, e);
+            skin_wide(u);
+        } else {
+            flat_backdrop(u, e);
+            if (look.wide)
+                flat_wide(u);
+            else
+                flat_narrow(u);
+        }
+        if (dims)
+            canvas.fill({0, 0, canvas.width(), canvas.height()}, dim);
+        if (over) {
+            canvas.save(underlay_);
+            underlay_key_ = key;
+        } else if (!underlay_.empty()) {
+            std::vector<uint8_t>().swap(underlay_);
+            underlay_key_.clear();
+        }
     }
     // The dialogs over the screen: scaled down when the window is small.
     auto modal = [&](float nw, float nh) {
@@ -1984,8 +2013,6 @@ void View::draw(Canvas &canvas, float density) {
     if (const auto &p = model_.importing()) {
         settings_ = menu_ = false;
         if (u.skin) {
-            canvas.fill({0, 0, canvas.width(), canvas.height()},
-                        rgbf(0.063f, 0.031f, 0.012f, 0.62f));
             Ui mu = modal(900, 460);
             mu.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
             skin_progress(mu, *p);
@@ -1995,7 +2022,6 @@ void View::draw(Canvas &canvas, float density) {
         }
     } else if (model_.gog_shown()) {
         settings_ = menu_ = false;
-        canvas.fill({0, 0, canvas.width(), canvas.height()}, rgbf(0, 0, 0, 0.55f));
         // Its height from a pass that only measures.
         Ui probe = modal(620, 900);
         const float natural = gog_panel(probe, 900, false);
@@ -2003,14 +2029,12 @@ void View::draw(Canvas &canvas, float density) {
         window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
         gog_panel(mu, natural, true);
     } else if (settings_ && !u.skin) {
-        canvas.fill({0, 0, canvas.width(), canvas.height()}, rgbf(0, 0, 0, 0.55f));
         Ui probe = modal(640, 2000);
         const float natural = flat_settings(probe, 2000, false);
         Ui mu = scrolled("flatsettings", 640, natural);
         window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
         flat_settings(mu, natural, true);
     } else if (settings_ && u.skin) {
-        canvas.fill({0, 0, canvas.width(), canvas.height()}, rgbf(0.063f, 0.031f, 0.012f, 0.62f));
         // Its height from a pass that only measures.
         Ui probe = modal(860, 860);
         const float natural = std::max(720.0f, skin_settings(probe, 0, false));
@@ -2069,6 +2093,7 @@ bool View::release(float x, float y) {
     if (r && r->enabled && r->action && r->key == was) {
         // Copied: the action may redraw, which replaces the regions.
         const std::function<void()> action = r->action;
+        changed();
         action();
     }
     return true;
@@ -2092,6 +2117,7 @@ bool View::wheel(float lines) {
 }
 
 bool View::key(uint32_t key, uint16_t mods) {
+    changed();
     const bool ctrl = (mods & SDL_KMOD_CTRL) != 0;
     const bool modal = model_.importing() || settings_ || !model_.notice().empty();
     switch (key) {
@@ -2139,6 +2165,7 @@ bool View::key(uint32_t key, uint16_t mods) {
 bool View::dragging(bool on) {
     if (drag_ == on)
         return false;
+    changed();
     drag_ = on && !model_.importing();
     return true;
 }

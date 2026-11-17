@@ -48,6 +48,16 @@ class View {
     // shrinking to a strip: how far, in the window's points, and which one.
     float modal_scroll_ = 0, modal_scroll_max_ = 0;
     std::string modal_shown_;
+    // Under a dialog the screen does not change while the dialog scrolls:
+    // drawn once with the dialog's dim, kept, and copied while its key holds.
+    // The key takes `epoch_`, which anything that may change the screen
+    // moves on (an action, a key, the model's news: changed()).
+    std::vector<uint8_t> underlay_;
+    std::string underlay_key_;
+    uint64_t epoch_ = 0;
+    void changed() {
+        ++epoch_;
+    }
     // The buttons Return and Escape press on the screen drawn last.
     std::function<void()> default_action_, cancel_action_;
     // Pictures made from others for one size: shadows, backdrops, cards.

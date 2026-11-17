@@ -254,12 +254,15 @@ struct Session {
                 // Past a few points of travel the finger scrolls the page
                 // and the press it began with no longer clicks.
                 const float step = 40.0f * density(); // a wheel line (View::wheel)
-                if (!scrolled && std::abs(y - finger_start) > step / 2)
+                if (!scrolled && std::abs(y - finger_start) > step / 2) {
                     scrolled = true;
-                while (scrolled && std::abs(y - finger_y) >= step) {
-                    const int dir = y < finger_y ? 1 : -1;
-                    dirty |= view->wheel(float(dir));
-                    finger_y -= float(dir) * step;
+                    finger_y = y; // the page starts moving from here, not with a jump
+                }
+                // The page follows the finger pixel for pixel: whole wheel
+                // lines made it jump a line (about 100 pixels) at a time.
+                if (scrolled && y != finger_y) {
+                    dirty |= view->wheel((finger_y - y) / step);
+                    finger_y = y;
                 }
                 dirty |= view->pointer(x, y);
             } else {
@@ -308,7 +311,10 @@ struct Session {
         }
         if (result)
             return;
-        dirty |= model->drain();
+        if (model->drain()) {
+            dirty = true;
+            view->changed(); // the model's news may change the screen under a dialog
+        }
         const double now = seconds();
 #ifdef __ANDROID__
         // An install or a download keeps the app running with the screen

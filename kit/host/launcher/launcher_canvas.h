@@ -51,6 +51,19 @@ class Canvas {
     const uint8_t *pixels() const {
         return px_.data();
     }
+    // All the pixels kept aside, and put back (false when the size differs).
+    void save(std::vector<uint8_t> &out) const {
+        out = px_;
+    }
+    bool bgra() const {
+        return bgra_;
+    }
+    bool restore(const std::vector<uint8_t> &in) {
+        if (in.size() != px_.size())
+            return false;
+        px_ = in;
+        return true;
+    }
     void clear(Color c);
     void fill(Rect r, Color c);
     void frame(Rect r, int thickness, Color c);
