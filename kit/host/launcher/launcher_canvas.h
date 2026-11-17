@@ -5,6 +5,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <functional>
 #include <vector>
 
 namespace launcher {
@@ -109,6 +110,10 @@ class Canvas {
     void radial(Rect area, float cx, float cy, float radius, Color inner, Color outer);
     // A box blur of what `r` holds, three passes (near a Gaussian).
     void blur(Rect r, int radius);
+    // fn(first, end) over the rows [y0, y1) in bands on a few threads, this
+    // one too; returns when all are done. Each band must write its own rows
+    // only, and draw nothing larger than a few rows itself.
+    static void parallel_rows(int y0, int y1, const std::function<void(int, int)> &fn);
 
   private:
     void put(int x, int y, Color c);

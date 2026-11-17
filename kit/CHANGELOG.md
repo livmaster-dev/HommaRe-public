@@ -344,6 +344,16 @@
   and copied while nothing changes them (View::changed: an action, a key,
   the model's news): the settings scroll in 8.5 ms a frame instead of 25 on
   a Mac at 2076x2075, the same pixels.
+- The launcher's canvas draws a large picture pixel for pixel on a few
+  cores (Canvas::parallel_rows: the dialog's page and its shadow, each band
+  of rows on one thread, the same pixels): the settings scroll in 5.6 ms a
+  frame on that Mac.
+- Vulkan: an upload of 1 MB or more takes its staging buffer from a few kept
+  once their copies retired instead of a fresh allocation each time (the
+  launcher uploads its whole canvas, ~17 MB on a phone, every frame).
+- Android: the app is profileable from the shell (`<profileable
+  android:shell="true"/>`), so simpleperf can sample a release build over
+  adb.
 
 ## Guest threads get the stack they ask for
 

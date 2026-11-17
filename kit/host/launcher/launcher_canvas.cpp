@@ -4,7 +4,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <atomic>
+#include <condition_variable>
+#include <functional>
 #include <map>
+#include <mutex>
+#include <thread>
 
 extern "C" const uint8_t *mods_font6x8_glyph(char c); // mods/font6x8.cpp
 
@@ -262,6 +267,88 @@ const Image *Canvas::scaled(const Image &img, Rect src, int w, int h) {
     return &cache.emplace(key, Entry{std::move(out)}).first->second.out;
 }
 
+namespace {
+// A few threads for the rows of a large picture drawn pixel for pixel: the
+// launcher draws on the CPU, and its biggest pictures (a dialog's page and
+// its shadow, about the screen's size on a phone) took most of a frame on
+// one core. Each band of rows is written by one thread only, the same pixels
+// as one thread gives. Made once, never torn down.
+class RowPool {
+  public:
+    static RowPool &get() {
+        static RowPool *pool = new RowPool;
+        return *pool;
+    }
+    // fn(first, end) over the rows [y0, y1) in bands, this thread working too.
+    void run(int y0, int y1, const std::function<void(int, int)> &fn) {
+        const int workers = int(threads_);
+        if (!workers || y1 - y0 < 64) {
+            fn(y0, y1);
+            return;
+        }
+        std::lock_guard<std::mutex> one(run_);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            fn_ = &fn;
+            y0_ = y0;
+            bands_ = (workers + 1) * 4;
+            step_ = (y1 - y0 + bands_ - 1) / bands_;
+            y1_ = y1;
+            next_.store(0);
+            done_ = 0;
+            ++generation_;
+        }
+        wake_.notify_all();
+        work();
+        std::unique_lock<std::mutex> lock(mutex_);
+        finished_.wait(lock, [&] { return done_ == workers; });
+        fn_ = nullptr;
+    }
+
+  private:
+    RowPool() {
+        const unsigned n = std::thread::hardware_concurrency();
+        threads_ = n > 1 ? std::min(n - 1, 3u) : 0;
+        for (unsigned i = 0; i < threads_; ++i)
+            std::thread([this] { loop(); }).detach();
+    }
+    void work() {
+        for (int b; (b = next_.fetch_add(1)) < bands_;) {
+            const int a = y0_ + b * step_, e = std::min(y1_, a + step_);
+            if (a < e)
+                (*fn_)(a, e);
+        }
+    }
+    void loop() {
+        uint64_t seen = 0;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                wake_.wait(lock, [&] { return generation_ != seen; });
+                seen = generation_;
+            }
+            work();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                ++done_;
+            }
+            finished_.notify_one();
+        }
+    }
+    unsigned threads_ = 0;
+    std::mutex run_, mutex_;
+    std::condition_variable wake_, finished_;
+    const std::function<void(int, int)> *fn_ = nullptr;
+    int y0_ = 0, y1_ = 0, step_ = 1, bands_ = 0, done_ = 0;
+    std::atomic<int> next_{0};
+    uint64_t generation_ = 0;
+};
+} // namespace
+
+void Canvas::parallel_rows(int y0, int y1, const std::function<void(int, int)> &fn) {
+    RowPool::get().run(y0, y1, fn);
+}
+
 void Canvas::image(const Image &img, Rect dst, int opacity, Blend blend, Rect src) {
     if (img.empty() || dst.w <= 0 || dst.h <= 0 || opacity <= 0)
         return;
@@ -280,25 +367,32 @@ void Canvas::image(const Image &img, Rect dst, int opacity, Blend blend, Rect sr
         // Pixel for pixel (a cached backdrop, a shadow, a picture scaled
         // once below): what the filtered path gives at a scale of one,
         // without its weights.
-        for (int y = y0; y < y1; ++y) {
-            const uint8_t *in =
-                &img.px[(size_t(src.y + y - dst.y) * size_t(img.w) + size_t(src.x + x0 - dst.x)) * 4];
-            uint8_t *out = &px_[(size_t(y) * size_t(w_) + size_t(x0)) * 4];
-            for (int x = x0; x < x1; ++x, in += 4, out += 4) {
-                int v[4];
-                for (int k = 0; k < 4; ++k)
-                    v[k] = opacity == 255 ? in[k] : in[k] * opacity / 255;
-                if (blend == Blend::Over) {
-                    if (v[3] == 0)
-                        continue;
-                    if (v[3] == 255) {
-                        out[0] = uint8_t(v[ri]), out[1] = uint8_t(v[1]), out[2] = uint8_t(v[bi]);
-                        continue;
+        const auto rows = [&](int ya, int yb) {
+            for (int y = ya; y < yb; ++y) {
+                const uint8_t *in = &img.px[(size_t(src.y + y - dst.y) * size_t(img.w) +
+                                             size_t(src.x + x0 - dst.x)) * 4];
+                uint8_t *out = &px_[(size_t(y) * size_t(w_) + size_t(x0)) * 4];
+                for (int x = x0; x < x1; ++x, in += 4, out += 4) {
+                    int v[4];
+                    for (int k = 0; k < 4; ++k)
+                        v[k] = opacity == 255 ? in[k] : in[k] * opacity / 255;
+                    if (blend == Blend::Over) {
+                        if (v[3] == 0)
+                            continue;
+                        if (v[3] == 255) {
+                            out[0] = uint8_t(v[ri]), out[1] = uint8_t(v[1]), out[2] = uint8_t(v[bi]);
+                            continue;
+                        }
                     }
+                    blend_px(out, v[ri], v[1], v[bi], v[3], blend);
                 }
-                blend_px(out, v[ri], v[1], v[bi], v[3], blend);
             }
-        }
+        };
+        // A large picture's rows on several cores; a small one on this.
+        if (int64_t(x1 - x0) * (y1 - y0) >= 256 * 1024)
+            RowPool::get().run(y0, y1, rows);
+        else
+            rows(y0, y1);
         return;
     }
     // A picture at another size: the same filtered pixels every frame, so

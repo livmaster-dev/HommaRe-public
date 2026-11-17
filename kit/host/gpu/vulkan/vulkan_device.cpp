@@ -327,6 +327,9 @@ VulkanDevice::~VulkanDevice() {
         destroy_tex(g.tex);
         destroy_buf(g.buf);
     }
+    for (Buf &b : spare_staging_)
+        destroy_buf(b);
+    spare_staging_.clear();
     if (dummy_buffer_.buffer) {
         vkDestroyBuffer(device_, dummy_buffer_.buffer, nullptr);
         vkFreeMemory(device_, dummy_buffer_.memory, nullptr);
@@ -575,17 +578,31 @@ void VulkanDevice::destroy_buf(Buf &b) {
     b = Buf{};
 }
 
-void VulkanDevice::bury(Tex tex, Buf buf) {
+// An upload's staging this large is kept for the next upload, a few of them.
+static constexpr uint64_t kSpareStagingMin = uint64_t(1) << 20;
+static constexpr size_t kSpareStagingMax = 3;
+
+void VulkanDevice::lay_to_rest(Grave &g) {
+    destroy_tex(g.tex);
+    if (g.spare && g.buf.buffer && spare_staging_.size() < kSpareStagingMax) {
+        spare_staging_.push_back(g.buf);
+        g.buf = Buf{};
+        return;
+    }
+    destroy_buf(g.buf);
+}
+
+void VulkanDevice::bury(Tex tex, Buf buf, bool spare) {
     Grave g;
     g.tex = tex;
     g.buf = buf;
+    g.spare = spare && !tex.image && buf.bytes >= kSpareStagingMin && buf.map;
     for (auto &[id, c] : recording_)
         g.waits.push_back(id);
     for (auto &s : submitted_)
         g.waits.push_back(s.id);
     if (g.waits.empty()) {
-        destroy_tex(g.tex);
-        destroy_buf(g.buf);
+        lay_to_rest(g);
         return;
     }
     graves_.push_back(std::move(g));
@@ -596,8 +613,7 @@ void VulkanDevice::retire_graves(uint64_t cmd_id) {
         auto &w = graves_[i].waits;
         w.erase(std::remove(w.begin(), w.end(), cmd_id), w.end());
         if (w.empty()) {
-            destroy_tex(graves_[i].tex);
-            destroy_buf(graves_[i].buf);
+            lay_to_rest(graves_[i]);
             graves_[i] = std::move(graves_.back());
             graves_.pop_back();
         } else {
@@ -630,10 +646,22 @@ bool VulkanDevice::upload(Texture tex, Region region, const void *bytes, int pit
     // pending transfer buffer, so the shared staging cannot be reused yet.
     // The graveyard frees it once that buffer has retired.
     Buf staging;
-    staging.bytes = total;
-    if (!make_host_buffer(*this, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging.buffer,
-                          &staging.memory, &staging.map))
-        return false;
+    if (total >= kSpareStagingMin) {
+        // A kept one that fits and is not far larger.
+        std::lock_guard lock(mutex_);
+        for (size_t i = 0; i < spare_staging_.size(); ++i)
+            if (spare_staging_[i].bytes >= total && spare_staging_[i].bytes <= total * 2) {
+                staging = spare_staging_[i];
+                spare_staging_.erase(spare_staging_.begin() + ptrdiff_t(i));
+                break;
+            }
+    }
+    if (!staging.buffer) {
+        staging.bytes = total;
+        if (!make_host_buffer(*this, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging.buffer,
+                              &staging.memory, &staging.map))
+            return false;
+    }
     for (int y = 0; y < region.h; ++y)
         memcpy(static_cast<uint8_t *>(staging.map) + y * row,
                static_cast<const uint8_t *>(bytes) + uint64_t(y) * pitch, size_t(row));
@@ -653,7 +681,7 @@ bool VulkanDevice::upload(Texture tex, Region region, const void *bytes, int pit
     vkCmdCopyBufferToImage(p->buffer, staging.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     pending_dirty_ = true;
     std::lock_guard lock(mutex_);
-    bury(Tex{}, staging);
+    bury(Tex{}, staging, true);
     return true;
 }
 

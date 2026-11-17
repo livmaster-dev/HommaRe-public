@@ -34,6 +34,10 @@
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
         android:hardwareAccelerated="true"
         android:resizeableActivity="true">
+        <!-- simpleperf and Perfetto may sample this app from adb (USB
+             debugging on) in a release build too, to find what a frame
+             spends its CPU on; nothing else can. -->
+        <profileable android:shell="true" />
         <activity android:name="dev.recompkit.RecompActivity"
             android:screenOrientation="fullUser"
             android:launchMode="singleTask"

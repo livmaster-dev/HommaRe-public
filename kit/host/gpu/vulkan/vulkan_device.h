@@ -186,6 +186,7 @@ class VulkanDevice final : public Device {
         Tex tex;
         Buf buf;
         std::vector<uint64_t> waits;
+        bool spare = false; // an upload's staging, kept for the next one (spare_staging_)
     };
     struct Chain {
         void *window = nullptr; // SDL_Window*
@@ -242,7 +243,7 @@ class VulkanDevice final : public Device {
     void bind_descriptors(Cmd &c, VkPipelineBindPoint point);
     void destroy_tex(Tex &t);
     void destroy_buf(Buf &b);
-    void bury(Tex tex, Buf buf);         // mutex held
+    void bury(Tex tex, Buf buf, bool spare = false);         // mutex held
     void retire_graves(uint64_t cmd_id); // mutex held
 
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -301,6 +302,11 @@ class VulkanDevice final : public Device {
     // Submitted and not yet retired, in submission order (the reaper's queue).
     std::deque<Submission> submitted_;
     std::vector<Grave> graves_;
+    // Large uploads' staging buffers, kept once their copy retired: a texture
+    // filled whole every frame (the launcher's canvas, ~17 MB on a phone) took
+    // a fresh allocation each time. mutex_ held.
+    std::vector<Buf> spare_staging_;
+    void lay_to_rest(Grave &g);
     std::unordered_map<uint64_t, CommandStatus> retired_; // bounded: last 1024
     std::deque<uint64_t> retired_order_;
     // Retired buffers whose on_complete callbacks are still running, unlocked

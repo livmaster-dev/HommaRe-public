@@ -301,23 +301,31 @@ struct View::Ui {
         const int x0 = box.x - 2 * r, y0 = box.y - 2 * r + oy;
         const std::vector<std::pair<int, int>> &cover = v.covered_[k];
         // Row by row, around what the shape covers there: the shadow's row y
-        // lies under the shape's row y + oy.
-        for (int y = 0; y < img.h; ++y) {
-            const int ty = y + oy;
-            std::pair<int, int> skip{0, 0};
-            if (ty >= 0 && size_t(ty) < cover.size())
-                skip = cover[size_t(ty)];
-            if (skip.second <= skip.first) {
-                c.image(img, {x0, y0 + y, img.w, 1}, int(255 * opacity), Blend::Over, {0, y, img.w, 1});
-                continue;
+        // lies under the shape's row y + oy. A dialog's shadow is about the
+        // screen's size: its rows on a few cores.
+        const auto rows = [&](int ya, int yb) {
+            for (int y = ya; y < yb; ++y) {
+                const int ty = y + oy;
+                std::pair<int, int> skip{0, 0};
+                if (ty >= 0 && size_t(ty) < cover.size())
+                    skip = cover[size_t(ty)];
+                if (skip.second <= skip.first) {
+                    c.image(img, {x0, y0 + y, img.w, 1}, int(255 * opacity), Blend::Over,
+                            {0, y, img.w, 1});
+                    continue;
+                }
+                if (skip.first > 0)
+                    c.image(img, {x0, y0 + y, skip.first, 1}, int(255 * opacity), Blend::Over,
+                            {0, y, skip.first, 1});
+                if (skip.second < img.w)
+                    c.image(img, {x0 + skip.second, y0 + y, img.w - skip.second, 1},
+                            int(255 * opacity), Blend::Over, {skip.second, y, img.w - skip.second, 1});
             }
-            if (skip.first > 0)
-                c.image(img, {x0, y0 + y, skip.first, 1}, int(255 * opacity), Blend::Over,
-                        {0, y, skip.first, 1});
-            if (skip.second < img.w)
-                c.image(img, {x0 + skip.second, y0 + y, img.w - skip.second, 1}, int(255 * opacity),
-                        Blend::Over, {skip.second, y, img.w - skip.second, 1});
-        }
+        };
+        if (int64_t(img.w) * img.h >= 256 * 1024)
+            Canvas::parallel_rows(0, img.h, rows);
+        else
+            rows(0, img.h);
     }
     // A picture's shape in white, for its shadow.
     const Image &white(const Image &img) {
