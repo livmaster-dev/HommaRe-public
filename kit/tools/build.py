@@ -393,6 +393,7 @@ def android_stage(build_root, cfg, *, gen_dirs, game_dir):
     android_stage_resources(out, cfg, build_root)
     android_stage_innoextract(out, abis, build_root, strip)
     android_stage_screen_fonts(out, cfg)
+    android_stage_screen_art(out, cfg)
     android_stage_icon(out, game_dir)
     return out
 
@@ -461,6 +462,22 @@ def android_stage_screen_fonts(out, cfg):
     dest.mkdir(parents=True)
     for f in sorted(fonts.iterdir()):
         if f.suffix.lower() in (".ttf", ".otf", ".txt"):
+            shutil.copy2(f, dest / f.name)
+
+
+def android_stage_screen_art(out, cfg):
+    """The pictures of the game's own making its native screens draw
+    (native-screens/art: the menus' slate grain), as
+    assets/native-screens-art, when the game has native screens for Android."""
+    dest = out / "app/src/main/assets/native-screens-art"
+    shutil.rmtree(dest, ignore_errors=True)
+    game = Path(cfg["dir"]) if cfg.get("dir") else None
+    art = game / "native-screens/art" if game else None
+    if not game or not (game / "native-screens/android").is_dir() or not art.is_dir():
+        return
+    dest.mkdir(parents=True)
+    for f in sorted(art.iterdir()):
+        if f.suffix.lower() == ".png":
             shutil.copy2(f, dest / f.name)
 
 
