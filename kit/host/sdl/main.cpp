@@ -3477,6 +3477,93 @@ static void apply_cfg_seeds(const std::string &root) {
     }
 }
 
+// One "setvar key = value" line of a game config file, set when it differs;
+// the line is added when missing, and the file made when `make` allows.
+static void set_cfg_var(const std::string &path, const std::string &key, const std::string &value,
+                        const std::string &label, bool make = true) {
+    FILE *f = fopen(path.c_str(), "rb");
+    std::string text;
+    if (f) {
+        char buf[4096];
+        for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;)
+            text.append(buf, n);
+        fclose(f);
+    } else if (!make) {
+        return;
+    }
+    const std::string want = "setvar " + key + " = " + value;
+    std::string out;
+    bool found = false, changed = false;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = nl == std::string::npos ? text.size() : nl + 1;
+        const bool cr = !line.empty() && line.back() == '\r';
+        if (cr)
+            line.pop_back();
+        if (line.rfind("setvar " + key + " ", 0) == 0) {
+            found = true;
+            if (line != want) {
+                line = want;
+                changed = true;
+            }
+        }
+        out += line + (cr ? "\r" : "") + (nl == std::string::npos ? "" : "\n");
+    }
+    if (!found) {
+        out += want + "\r\n";
+        changed = true;
+    }
+    if (changed && (f = fopen(path.c_str(), "wb"))) {
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+        fprintf(stderr, "[ios] %s: %s\n", label.c_str(), want.c_str());
+    }
+}
+
+// The player's profiles' copies of a config file (`name`, e.g. user_a1.cfg):
+// <profile>/Documents/My Games/<game>[/<expansion>]/Profiles/<player>/<name>.
+static std::vector<std::string> player_cfgs(const std::string &name) {
+    std::vector<std::string> found;
+    auto list = [](const std::string &dir) {
+        std::vector<std::string> names;
+        os_listdir(
+            dir.c_str(),
+            [](const char *n, void *user) {
+                if (strcmp(n, ".") != 0 && strcmp(n, "..") != 0)
+                    static_cast<std::vector<std::string> *>(user)->push_back(n);
+                return 0;
+            },
+            &names);
+        return names;
+    };
+    // Profiles sits two levels down at most (Hammers of Fate's is under the
+    // base game's folder).
+    std::vector<std::string> dirs = {host_layout().profile_dir + "/Documents/My Games"};
+    for (int depth = 0; depth < 3 && !dirs.empty(); ++depth) {
+        std::vector<std::string> next;
+        for (const std::string &dir : dirs)
+            for (const std::string &n : list(dir)) {
+                const std::string sub = dir + "/" + n;
+                OsStat st{};
+                if (os_stat(sub.c_str(), &st) != 0 || !st.is_dir)
+                    continue;
+                if (n != "Profiles") {
+                    next.push_back(sub);
+                    continue;
+                }
+                for (const std::string &player : list(sub)) {
+                    const std::string cfg = sub + "/" + player + "/" + name;
+                    if (os_stat(cfg.c_str(), &st) == 0 && !st.is_dir)
+                        found.push_back(cfg);
+                }
+            }
+        dirs.swap(next);
+    }
+    return found;
+}
+
 // game.toml [ios] cfg_defaults: a touch device's own starting settings, set in
 // the game's config files ("setvar key = value") of the imported copy before
 // the game reads them. Only those lines change, and only when they differ.
@@ -3527,42 +3614,18 @@ static void apply_cfg_defaults(const std::string &exe) {
         // A file neither the install nor a seed has (the Hungarian Heroes V
         // ships no user.cfg) is made with these lines alone: the game takes its
         // defaults for the rest, as it would before writing one.
-        FILE *f = fopen(path.c_str(), "rb");
-        std::string text;
-        if (f) {
-            char buf[4096];
-            for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;)
-                text.append(buf, n);
-            fclose(f);
-        }
-        const std::string want = "setvar " + key + " = " + value;
-        std::string out;
-        bool found = false, changed = false;
-        size_t pos = 0;
-        while (pos < text.size()) {
-            size_t nl = text.find('\n', pos);
-            std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-            pos = nl == std::string::npos ? text.size() : nl + 1;
-            const bool cr = !line.empty() && line.back() == '\r';
-            if (cr)
-                line.pop_back();
-            if (line.rfind("setvar " + key + " ", 0) == 0) {
-                found = true;
-                if (line != want) {
-                    line = want;
-                    changed = true;
-                }
-            }
-            out += line + (cr ? "\r" : "") + (nl == std::string::npos ? "" : "\n");
-        }
-        if (!found) {
-            out += want + "\r\n";
-            changed = true;
-        }
-        if (changed && (f = fopen(path.c_str(), "wb"))) {
-            fwrite(out.data(), 1, out.size(), f);
-            fclose(f);
-            fprintf(stderr, "[ios] %s: %s\n", rec.substr(0, t1).c_str(), want.c_str());
+        set_cfg_var(path, key, value, rec.substr(0, t1));
+        // The screen's size goes in the player's own profiles too: once a
+        // profile exists the game reads its config from Documents/My Games
+        // (Profiles/<name>/user.cfg), not the install's default one. A
+        // resolution saved there on another screen (a foldable's cover) is not
+        // among the modes this screen offers, and the game then falls back to
+        // 1024x768 and saves that for good. Its options offer no resolution on
+        // a touch device (MobileOptions), so the screen's is the only one.
+        if (rec.substr(t2 + 1) == "screen") {
+            const std::string name = path.substr(path.find_last_of('/') + 1);
+            for (const std::string &own : player_cfgs(name))
+                set_cfg_var(own, key, value, own.substr(own.find("/My Games/") + 1), false);
         }
     }
 }
