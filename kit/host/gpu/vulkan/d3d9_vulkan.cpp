@@ -3163,10 +3163,15 @@ class VkRenderer final : public D9Backend {
             return;
         }
         Tex *t = tex_ptr(last_presented_);
-        if (!t || !t->image || !t->sample_view || t->scale >= 1.0f || !t->info.bgra8() || t->msaa ||
+        // A multisampled back buffer (the game's antialiasing, gfx_fsaa) has
+        // its 3D resolved into `image` at the end of every pass (begin_pass),
+        // so it is split as any other; the interface then draws single-sampled
+        // at full size. Before, it was left whole at the 3D's share, interface
+        // and all (the text soft on a phone in performance mode).
+        if (!t || !t->image || !t->sample_view || t->scale >= 1.0f || !t->info.bgra8() ||
             t->desc.kind != HOST_D9_TEX_2D) {
             why(1, !t || !t->image ? "no image" : !t->sample_view ? "no sampled view" : t->scale >= 1.0f ? "full size"
-                   : !t->info.bgra8() ? "not BGRA8" : t->msaa ? "multisampled" : "not 2D");
+                   : !t->info.bgra8() ? "not BGRA8" : "not 2D");
             return;
         }
         const uint32_t w = t->desc.width, h = t->desc.height, iw = t->width, ih = t->height;

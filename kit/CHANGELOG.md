@@ -404,6 +404,12 @@
 - RECOMP_FPS_LOG on Vulkan also counts, every 5 seconds, the frames split at
   scene_end (interface at full size), drawn whole at the render quality's
   share (interface too: no scene_end came) and drawn at full size.
+- Vulkan split frame with the game's antialiasing on (gfx_fsaa): a
+  multisampled back buffer was never split, so the whole frame, interface
+  and text too, was drawn at the render quality's share and upscaled (soft
+  text on a Pixel Fold in performance mode). Its 3D is resolved at the end of
+  each pass, so it splits like any other; the interface draws single-sampled
+  at full size. Metal never excluded it.
 
 ## Guest threads get the stack they ask for
 
