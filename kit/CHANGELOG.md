@@ -315,8 +315,8 @@
   code once per panel size), the khaki and gold buttons, the options' dark field, the
   quest name's frame round the splash (five more textures read from the
   install, optional; the skin's bake is redone once). The games are three
-  cards: the selected one lit from above, its title in gold and a gold
-  wedge from it into its panel, the others dimmed (no ring round it). The
+  cards: the selected one lit from above, its title in gold, the others
+  dimmed (no ring round it). The
   panel under them has Play and the folder buttons, all 56 points tall.
   Whatever is on a sheet, a button of any size, the dialogs' close cross,
   Done, keeps the same 8 points from the inside of its frame (they sat on

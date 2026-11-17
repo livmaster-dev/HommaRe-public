@@ -2399,51 +2399,9 @@ std::pair<std::string, Color> sq_status(const Entry &e) {
     }
 }
 
-// A filled triangle, its edges smoothed: the selected card's pointer.
-void sq_triangle(Ui &u, float x0, float y0, float x1, float y1, float x2, float y2, Color c) {
-    const float px[3] = {u.sp.x(x0), u.sp.x(x1), u.sp.x(x2)};
-    const float py[3] = {u.sp.y(y0), u.sp.y(y1), u.sp.y(y2)};
-    const int l = int(std::floor(std::min({px[0], px[1], px[2]}))) - 1;
-    const int t = int(std::floor(std::min({py[0], py[1], py[2]}))) - 1;
-    const int w = int(std::ceil(std::max({px[0], px[1], px[2]}))) + 1 - l;
-    const int h = int(std::ceil(std::max({py[0], py[1], py[2]}))) + 1 - t;
-    if (w <= 0 || h <= 0)
-        return;
-    // Each edge's normal pointing in, whichever way round the corners go.
-    const float turn = (px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]);
-    const float sign = turn < 0 ? -1.0f : 1.0f;
-    std::vector<uint8_t> a(size_t(w) * size_t(h));
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            const float cx = float(l + x) + 0.5f, cy = float(t + y) + 0.5f;
-            float d = 1e9f;
-            for (int i = 0; i < 3; ++i) {
-                const int j = (i + 1) % 3;
-                const float ex = px[j] - px[i], ey = py[j] - py[i];
-                const float len = std::hypot(ex, ey);
-                if (len > 0)
-                    d = std::min(d, sign * (ex * (cy - py[i]) - ey * (cx - px[i])) / len);
-            }
-            a[size_t(y) * size_t(w) + size_t(x)] =
-                uint8_t(std::lround(std::clamp(d + 0.5f, 0.0f, 1.0f) * 255));
-        }
-    u.c.coverage(l, t, w, h, a.data(), w, c);
-}
-
-// The selected card's pointer: a gold wedge from its foot into the panel
-// under it, `x` its middle, `y` the card's foot.
-void sq_pointer(Ui &u, float x, float y) {
-    const float half = 15, tip = y + kGap + 9, base = y - 7;
-    sq_triangle(u, x - half - 2.5f, base - 1, x + half + 2.5f, base - 1, x, tip + 3.5f,
-                rgb(0x2a1708));
-    sq_triangle(u, x - half, base, x + half, base, x, tip, rgb(0xc9973e));
-    sq_triangle(u, x - half + 4, base + 1.5f, x + half - 4, base + 1.5f, x, tip - 6,
-                sq_color::gold);
-}
-
 // A game's card: its splash in a frame, its title, its state; a tap selects
-// it. The selected one is lit from above, its title in gold (and a pointer
-// joins it to the panel, square_main); the others are dimmed.
+// it. The selected one is lit from above, its title in gold; the others
+// are dimmed.
 void sq_card(Ui &u, const Entry &e, float x, float y, float w, float h) {
     Model &m = u.m;
     const bool selected = e.spec.id == m.selected_id();
@@ -2674,19 +2632,11 @@ void square_main(Ui &u) {
     y += u.line(caps) + 8;
     const auto &entries = m.entries();
     const float cw = square_card_width(c.w, int(entries.size()));
-    float pointer = -1;
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const float cx = c.x + float(i) * (cw + kGap);
-        sq_card(u, entries[i], cx, y, cw, card_h);
-        if (e && entries[i].spec.id == e->spec.id)
-            pointer = cx + cw / 2;
-    }
+    for (size_t i = 0; i < entries.size(); ++i)
+        sq_card(u, entries[i], c.x + float(i) * (cw + kGap), y, cw, card_h);
     y += card_h + kGap;
     if (e)
         sq_details(u, *e, c.x, y, c.w, details_h, true);
-    // The selected card's pointer, over the panel's border.
-    if (pointer >= 0)
-        sq_pointer(u, pointer, y - kGap);
     y += details_h + 10;
     sq_legal(u, c.x + 2, y, c.w - 4, true);
 }
