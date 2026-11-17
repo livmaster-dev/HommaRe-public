@@ -396,6 +396,13 @@
   reclose. On a Pixel Fold it removed ~250 mprotects a frame (~1.8 ms) but
   every draw then compared the open pages: the sync grew from ~2 to 7-9 ms
   a frame in a battle, so it stays a switch.
+- Android native screens keep their panels clear of the camera's cutout and
+  the screen's rounded corners (ScreenRoot pads by the display cutout and 0.3
+  of each corner's radius, followed as the window changes; not the system's
+  gesture edges), as SwiftUI's safe area keeps them on iOS.
+- RECOMP_FPS_LOG on Vulkan also counts, every 5 seconds, the frames split at
+  scene_end (interface at full size), drawn whole at the render quality's
+  share (interface too: no scene_end came) and drawn at full size.
 
 ## Guest threads get the stack they ask for
 

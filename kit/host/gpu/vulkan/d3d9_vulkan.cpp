@@ -1492,6 +1492,26 @@ class VkRenderer final : public D9Backend {
         base_cols_ = t->desc.width;
         last_presented_ = backbuffer;
         const uint32_t pw = t->width, ph = t->height;
+        // RECOMP_FPS_LOG: how many frames had their interface drawn at full
+        // size (split at scene_end), and how many went whole at the render
+        // quality's share, interface and all (no scene_end that frame).
+        {
+            static const bool log = recomp_env("FPS_LOG") != nullptr;
+            static uint64_t split = 0, small = 0, full = 0, t0 = 0;
+            if (log) {
+                (split_bb_ ? split : t->scale < 1.0f ? small : full)++;
+                const uint64_t now = os_monotonic_ns();
+                if (!t0)
+                    t0 = now;
+                if (now - t0 >= 5000000000ull) {
+                    fprintf(stderr, "d3d9 vulkan: frames split %llu, small whole %llu, full %llu (scale %.2f)\n",
+                            (unsigned long long)split, (unsigned long long)small, (unsigned long long)full,
+                            (double)t->scale);
+                    split = small = full = 0;
+                    t0 = now;
+                }
+            }
+        }
         const bool bgra = t->info.bgra8();
         if (bgra)
             keep_presented(*t, pw, ph);

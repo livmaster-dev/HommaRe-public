@@ -13,12 +13,20 @@
 package dev.recompkit.screens
 
 import android.app.Activity
+import android.os.Build
+import android.view.RoundedCorner
 import android.view.View
 import android.view.ViewGroup
 import android.widget.RelativeLayout
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
@@ -156,9 +164,61 @@ fun ScreenRoot(store: ScreenStore) {
         Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
             val doc = store.doc
             val view = Screens.views[store.screen]
-            if (doc != null && view != null)
-                key(store.serial, Kit.ready) { view(doc) }
+            // The panels keep clear of the camera's cutout and the screen's
+            // rounded corners, as SwiftUI's safe area keeps them on iOS; the
+            // scene behind them is the game's, to the edges.
+            Box(Modifier.fillMaxSize().padding(safePadding())) {
+                if (doc != null && view != null)
+                    key(store.serial, Kit.ready) { view(doc) }
+            }
         }
+    }
+}
+
+/**
+ * The window's safe area for our panels, in pixels: the display cutout (a
+ * camera in the screen) and, at each rounded corner, the part of its radius
+ * a square corner would poke past (0.3 of it). Not the system's gesture
+ * edges: the game takes the screen to them. Followed as the window changes
+ * (a foldable folded or turned).
+ */
+fun safeInsetsPx(v: View): IntArray {
+    val ins = v.rootWindowInsets ?: return IntArray(4)
+    val out = IntArray(4)
+    ins.displayCutout?.let {
+        out[0] = it.safeInsetLeft; out[1] = it.safeInsetTop
+        out[2] = it.safeInsetRight; out[3] = it.safeInsetBottom
+    }
+    if (Build.VERSION.SDK_INT >= 31) {
+        fun corner(pos: Int, a: Int, b: Int) {
+            val r = ins.getRoundedCorner(pos)?.radius ?: return
+            val m = (r * 0.3f).toInt()
+            out[a] = maxOf(out[a], m); out[b] = maxOf(out[b], m)
+        }
+        corner(RoundedCorner.POSITION_TOP_LEFT, 0, 1)
+        corner(RoundedCorner.POSITION_TOP_RIGHT, 2, 1)
+        corner(RoundedCorner.POSITION_BOTTOM_LEFT, 0, 3)
+        corner(RoundedCorner.POSITION_BOTTOM_RIGHT, 2, 3)
+    }
+    return out
+}
+
+@Composable
+fun safePadding(): PaddingValues {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    var px by remember { mutableStateOf(IntArray(4)) }
+    DisposableEffect(view) {
+        val l = View.OnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val now = safeInsetsPx(v)
+            if (!now.contentEquals(px)) px = now
+        }
+        view.addOnLayoutChangeListener(l)
+        px = safeInsetsPx(view)
+        onDispose { view.removeOnLayoutChangeListener(l) }
+    }
+    return with(density) {
+        PaddingValues(px[0].toDp(), px[1].toDp(), px[2].toDp(), px[3].toDp())
     }
 }
 
