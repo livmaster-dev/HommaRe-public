@@ -114,10 +114,22 @@ struct Session {
             }
             presenting = true;
         }
+        // RECOMP_LAUNCHER_FRAME_LOG=1: what each frame costs, drawing and
+        // showing apart, to tell a slow canvas from a slow upload on a device.
+        static const bool frame_log = env("RECOMP_LAUNCHER_FRAME_LOG") == "1";
+        const double t0 = frame_log ? seconds() : 0;
         presenter.resize(pw, ph);
         canvas.resize(pw, ph, presenter.format == gpu::Format::BGRA8);
         view->draw(canvas, density());
+        const double t1 = frame_log ? seconds() : 0;
         presenter.show(canvas);
+        if (frame_log) {
+            const double t2 = seconds();
+            static double last = 0;
+            fprintf(stderr, "[launcher] frame %dx%d draw %.1f ms show %.1f ms gap %.1f ms\n", pw, ph,
+                    (t1 - t0) * 1000, (t2 - t1) * 1000, last > 0 ? (t0 - last) * 1000 : 0.0);
+            last = t2;
+        }
         dirty = false;
     }
 
