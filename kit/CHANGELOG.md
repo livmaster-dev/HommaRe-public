@@ -366,6 +366,16 @@
 - Android: the app is profileable from the shell (`<profileable
   android:shell="true"/>`), so simpleperf can sample a release build over
   adb.
+- The launcher's square settings scroll as GPU layers where a device
+  presents the launcher: the frame without the rows is drawn when it changes
+  (a press, a key, the model's news), the rows once per state into a picture
+  of their own (drawn over black and over white, coverage from the two),
+  and each frame the GPU shows the frame and the rows' window at the scroll
+  (`compositor` quads, premultiplied; Presenter::show_layers). A scroll's
+  frame costs the CPU 0.08 ms instead of 13 on a Mac at 2076x2075, within 2
+  levels of the CPU's own frame. Rows scroll by whole pixels in both;
+  nothing is hovered while a finger scrolls; RECOMP_LAUNCHER_LAYERS=0 turns
+  the layers off. A canvas resized to its own size keeps its pixels.
 
 ## Guest threads get the stack they ask for
 

@@ -41,11 +41,18 @@ const uint8_t *font_glyph(char c) {
 }
 
 void Canvas::resize(int w, int h, bool bgra) {
-    w_ = std::max(0, w);
-    h_ = std::max(0, h);
+    w = std::max(0, w);
+    h = std::max(0, h);
+    // The same size and order keep their pixels: the launcher resizes its
+    // canvas before every frame, which then draws all of it anyway, and the
+    // GPU layers keep what is under them from one frame to the next.
+    const bool same = w == w_ && h == h_ && bgra == bgra_;
+    w_ = w;
+    h_ = h;
     bgra_ = bgra;
     clip_ = {0, 0, w_, h_};
-    px_.assign(size_t(w_) * size_t(h_) * 4, 0);
+    if (!same)
+        px_.assign(size_t(w_) * size_t(h_) * 4, 0);
 }
 
 void Canvas::put(int x, int y, Color c) {

@@ -64,6 +64,42 @@ class View {
     }
     // The buttons Return and Escape press on the screen drawn last.
     std::function<void()> default_action_, cancel_action_;
+
+    // GPU layers, when the presenter composes them (layering_, set by it): a
+    // square window's settings rows are drawn once into a picture of their
+    // own and shown through `window`, `offset` rows down, over the rest of the
+    // frame (the canvas), which is drawn again only when it changes. A
+    // finger's scroll then costs the CPU nothing but the hit regions.
+    struct Layer {
+        std::vector<uint8_t> px; // premultiplied, in the canvas's order
+        int w = 0, h = 0;
+        uint64_t gen = 0;        // moves on with each new picture
+        std::string key;
+    };
+    struct Layers {
+        bool on = false;           // this frame is the canvas and the layers
+        bool base_changed = false; // the canvas was drawn afresh
+        Layer rows;
+        Rect window;
+        int offset = 0;
+        Layer rule; // the shade over the rows' foot while more lie below
+        Rect rule_at;
+        bool rule_shown = false;
+    };
+    bool layering_ = false;
+    Layers layers_;
+    // What a draw makes: everything, the frame without the rows, or the rows.
+    enum class Part { All, Base, Rows };
+    Part part_ = Part::All;
+    // From the frame without the rows, for the rows' own pass: their column
+    // in the canvas's pixels and the space that puts its top at 0; from the
+    // measuring pass, where the rows end and where they begin (points, no
+    // scroll).
+    float rows_ox_ = 0, rows_oy_ = 0, rows_s_ = 1, rows_top_ = 0, rows_end_ = 0;
+    // A picture with transparency, from `paint` drawn once over black and
+    // once over white; true when it was made afresh (its key changed).
+    bool make_layer(Layer &l, const std::string &key, int w, int h, bool bgra,
+                    const std::function<void(Canvas &)> &paint);
     // Pictures made from others for one size: shadows, backdrops, cards.
     std::map<std::string, Image> cache_;
     // Of each shadow in cache_, per row of its shape (before the blur) the
@@ -82,6 +118,12 @@ class View {
     // The topmost region under (x, y), or nullptr.
     const Region *at(float x, float y) const;
     bool update_hover();
+    // The frame as layers (Layers), when it can be: true when drawn so.
+    bool draw_layered(Canvas &canvas, float density);
+    std::string base_key_, rows_key_;
+    std::vector<Region> base_regions_, rows_regions_;
+    std::function<void()> base_default_, base_cancel_;
+    float rows_max_ = 0;
 
     Model &model_;
     std::vector<Region> regions_;

@@ -120,9 +120,27 @@ struct Session {
         const double t0 = frame_log ? seconds() : 0;
         presenter.resize(pw, ph);
         canvas.resize(pw, ph, presenter.format == gpu::Format::BGRA8);
+        // A scrolled list as GPU layers (View::Layers) where a device
+        // composes them; RECOMP_LAUNCHER_LAYERS=0 draws it all on the CPU.
+        static const bool layers_off = env("RECOMP_LAUNCHER_LAYERS") == "0";
+        view->layering_ = presenter.device != nullptr && !layers_off;
         view->draw(canvas, density());
         const double t1 = frame_log ? seconds() : 0;
-        presenter.show(canvas);
+        const View::Layers &l = view->layers_;
+        LayerFrame f;
+        if (l.on) {
+            f.canvas_changed = l.base_changed;
+            f.rows = {l.rows.px.data(), l.rows.w, l.rows.h, l.rows.gen};
+            f.window = l.window;
+            f.offset = l.offset;
+            f.rule = {l.rule.px.data(), l.rule.w, l.rule.h, l.rule.gen};
+            f.rule_at = l.rule_at;
+            f.rule_shown = l.rule_shown;
+        }
+        if (!l.on || !presenter.show_layers(canvas, f)) {
+            presenter.canvas_held = false;
+            presenter.show(canvas);
+        }
         if (frame_log) {
             const double t2 = seconds();
             static double last = 0;
@@ -146,7 +164,10 @@ struct Session {
             sscanf(s.c_str(), "%dx%d", &w, &h);
         Canvas snap;
         snap.resize(int(float(w) * density), int(float(h) * density), false);
+        const bool layering = view->layering_;
+        view->layering_ = false;
         view->draw(snap, density);
+        view->layering_ = layering;
         size_t size = 0;
         void *png = tdefl_write_image_to_png_file_in_memory_ex(
             snap.pixels(), snap.width(), snap.height(), 4, &size, MZ_DEFAULT_LEVEL, 0);
@@ -257,6 +278,9 @@ struct Session {
                 if (!scrolled && std::abs(y - finger_start) > step / 2) {
                     scrolled = true;
                     finger_y = y; // the page starts moving from here, not with a jump
+                    // Nothing is hovered or pressed while the page moves:
+                    // a row under the finger would change as it passed.
+                    dirty |= view->leave();
                 }
                 // The page follows the finger pixel for pixel: whole wheel
                 // lines made it jump a line (about 100 pixels) at a time.
@@ -264,7 +288,8 @@ struct Session {
                     dirty |= view->wheel((finger_y - y) / step);
                     finger_y = y;
                 }
-                dirty |= view->pointer(x, y);
+                if (!scrolled)
+                    dirty |= view->pointer(x, y);
             } else {
                 finger = 0;
                 dirty |= view->release(scrolled ? -1e6f : x, scrolled ? -1e6f : y);

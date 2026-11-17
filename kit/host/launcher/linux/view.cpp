@@ -2474,20 +2474,37 @@ float square_settings(Ui &u, const Box &b, bool draw) {
     const float nav_w = std::min(132.0f, w * 0.3f);
     const float lx = x + nav_w + kGap, lw = x + w - lx;
     const Rect clip = u.sp.r(lx - 4, top, lw + 8, bottom - top);
-    if (draw) {
+    // With GPU layers (View::Layers) the rows are drawn alone, into a
+    // picture as tall as they are (Part::Rows), and the rest without them
+    // (Part::Base).
+    const bool rows_part = v.part_ == View::Part::Rows, base_part = v.part_ == View::Part::Base;
+    if (draw && !rows_part)
         sq_panel(u, "sqsettings", b.x, b.y, b.w, b.h, true);
-        u.c.set_clip(clip);
-        u.hit_clip = clip;
+    if (draw && base_part) {
+        v.rows_ox_ = u.sp.ox - float(clip.x);
+        v.rows_oy_ = u.sp.oy - float(clip.y);
+        v.rows_s_ = u.sp.s;
+        v.layers_.window = clip;
     }
-    float y = top - v.modal_scroll_;
+    if (draw && !base_part) {
+        const Rect all = rows_part ? Rect{0, 0, u.c.width(), u.c.height()} : clip;
+        u.c.set_clip(all);
+        u.hit_clip = all;
+    }
+    v.rows_top_ = top;
+    const bool draw_rows = draw && !base_part;
+    // Scrolled by whole pixels: every row then moves by the same number of
+    // them, as the rows' layer does on the GPU.
+    const float scroll = std::round(v.modal_scroll_ * u.sp.s) / u.sp.s;
+    float y = top - scroll;
     const Style label = sq_label(u);
     auto row = [&](const std::string &name, const std::vector<std::string> &choices, int chosen,
                    const std::string &key, const std::function<void(int)> &choose) {
         const auto ls = u.wrap(name, label, lw);
-        if (draw)
+        if (draw_rows)
             u.lines(lx, y, lw, ls, label);
         y += u.height(ls.size(), label) + 6;
-        y += sq_segments(u, lx, y, lw, choices, chosen, key, choose, draw) + 16;
+        y += sq_segments(u, lx, y, lw, choices, chosen, key, choose, draw_rows) + 16;
     };
     // A name and its words, a button at the trailing edge.
     auto action = [&](const std::string &name, const std::string &detail, const std::string &button,
@@ -2498,7 +2515,7 @@ float square_settings(Ui &u, const Box &b, bool draw) {
         const Style ds{Face::Mono, 12.5f, ink.muted};
         const float th = u.height(ls.size(), label) + (detail.empty() ? 0 : 4 + u.line(ds));
         const float h = std::max(kTouch, th);
-        if (draw) {
+        if (draw_rows) {
             u.lines(lx, y + (h - th) / 2, tw, ls, label);
             if (!detail.empty())
                 u.say(lx, y + (h - th) / 2 + u.height(ls.size(), label) + 4,
@@ -2536,7 +2553,7 @@ float square_settings(Ui &u, const Box &b, bool draw) {
         const float iw = (lw - 8) / 2;
         for (size_t i = 0; i < items.size(); ++i) {
             const float ix = lx + float(i % 2) * (iw + 8), iy = y + float(i / 2) * (kTouch + 8);
-            if (draw) {
+            if (draw_rows) {
                 const std::string code = items[i].first;
                 sq_option(u, ix, iy, iw, kTouch, items[i].second, code == chosen_language(),
                           "lang:" + code, [&m, code] { m.set_language(code); });
@@ -2544,16 +2561,29 @@ float square_settings(Ui &u, const Box &b, bool draw) {
         }
         y += float((items.size() + 1) / 2) * (kTouch + 8) + 8;
     }
-    const float scroll_max = std::max(0.0f, y + v.modal_scroll_ - 16 - bottom);
+    const float scroll_max = std::max(0.0f, y + scroll - 16 - bottom);
+    v.rows_end_ = y + scroll;
     if (!draw)
         return scroll_max;
     u.c.reset_clip();
     u.hit_clip = {0, 0, 0, 0};
-    // A rule where the rows go on under the foot.
-    if (scroll_max > v.modal_scroll_ + 1)
-        u.c.gradient(u.sp.r(lx, bottom - 18, lw, 18),
-                     {{0, alpha(u.skin ? skin_color::brown : theme::ink, 0)},
-                      {1, alpha(u.skin ? skin_color::brown : theme::ink, u.skin ? 0.18f : 0.9f)}});
+    if (rows_part)
+        return scroll_max;
+    // A rule where the rows go on under the foot: over the rows, so a layer
+    // of its own when they are one.
+    const Rect rule = u.sp.r(lx, bottom - 18, lw, 18);
+    const std::vector<Stop> shade = {
+        {0, alpha(u.skin ? skin_color::brown : theme::ink, 0)},
+        {1, alpha(u.skin ? skin_color::brown : theme::ink, u.skin ? 0.18f : 0.9f)}};
+    if (base_part) {
+        v.layers_.rule_at = rule;
+        v.make_layer(v.layers_.rule,
+                     std::to_string(rule.w) + "x" + std::to_string(rule.h) + (u.skin ? "s" : "f"),
+                     rule.w, rule.h, u.c.bgra(),
+                     [&](Canvas &c) { c.gradient({0, 0, rule.w, rule.h}, shade); });
+    } else if (scroll_max > v.modal_scroll_ + 1) {
+        u.c.gradient(rule, shade);
+    }
     // The sections, the head and the foot, over the rows.
     for (size_t i = 0; i < sections.size(); ++i) {
         const int idx = int(i);
@@ -2884,7 +2914,139 @@ void drop_overlay(Ui &u) {
 
 } // namespace
 
+bool View::make_layer(Layer &l, const std::string &key, int w, int h, bool bgra,
+                      const std::function<void(Canvas &)> &paint) {
+    const std::string k = key + (bgra ? ":b" : ":r") + ":" + std::to_string(w) + "x" + std::to_string(h);
+    if (l.key == k && l.w == w && l.h == h)
+        return false;
+    // Over black a pixel is its colour times its coverage; over white that
+    // plus what of the white shows through, 255 - coverage.
+    Canvas black, white;
+    black.resize(w, h, bgra);
+    white.resize(w, h, bgra);
+    black.clear({0, 0, 0, 255});
+    white.clear({255, 255, 255, 255});
+    paint(black);
+    paint(white);
+    l.px.resize(size_t(w) * size_t(h) * 4);
+    const uint8_t *pb = black.pixels(), *pw = white.pixels();
+    for (size_t i = 0; i < size_t(w) * size_t(h); ++i) {
+        const uint8_t *b = pb + i * 4, *wt = pw + i * 4;
+        const int through = (int(wt[0]) - b[0] + int(wt[1]) - b[1] + int(wt[2]) - b[2] + 1) / 3;
+        const int a = std::clamp(255 - through, 0, 255);
+        uint8_t *o = &l.px[i * 4];
+        o[0] = uint8_t(std::min<int>(b[0], a));
+        o[1] = uint8_t(std::min<int>(b[1], a));
+        o[2] = uint8_t(std::min<int>(b[2], a));
+        o[3] = uint8_t(a);
+    }
+    l.w = w;
+    l.h = h;
+    l.key = k;
+    ++l.gen;
+    return true;
+}
+
+// A square window's settings as GPU layers (Layers): the frame without the
+// rows drawn only when something in it changed, the rows once per state of
+// theirs, and each frame only the scroll and the hit regions moved.
+bool View::draw_layered(Canvas &canvas, float density) {
+    if (!settings_ || !model_.has_scanned() || model_.importing() || model_.gog_shown() ||
+        !model_.notice().empty() || drag_ || menu_)
+        return false;
+    const float W = float(canvas.width()) / density, H = float(canvas.height()) / density;
+    const std::shared_ptr<const Skin> skin = model_.skin();
+    const Look look = choose_look(W, H, skin != nullptr);
+    if (!look.square)
+        return false;
+    Ui u{*this,
+         canvas,
+         model_,
+         density,
+         Space{0, 0, density * look.scale},
+         look,
+         look.skinned ? skin.get() : nullptr};
+    const Box b = square_dialog(W, H, H);
+    char rkey[256];
+    snprintf(rkey, sizeof rkey, "%dx%d%s %.3f %llu %p %d %s|%s", canvas.width(), canvas.height(),
+             canvas.bgra() ? "b" : "r", double(density), (unsigned long long)epoch_,
+             static_cast<const void *>(skin.get()), square_section_, hover_.c_str(),
+             pressed_.c_str());
+    // How far the rows scroll: measured once per state of theirs.
+    if (rows_key_ != rkey) {
+        const float keep = modal_scroll_;
+        rows_max_ = square_settings(u, b, false);
+        modal_scroll_ = keep;
+    }
+    // Rows that all fit need no layer: the frame changes only on a press.
+    if (rows_max_ <= 0) {
+        rows_key_.clear();
+        return false;
+    }
+    if (modal_shown_ != "sqsettings")
+        modal_shown_ = "sqsettings", modal_scroll_ = 0;
+    modal_scroll_ = std::clamp(modal_scroll_, 0.0f, rows_max_);
+    modal_scroll_max_ = rows_max_;
+    const bool rule = rows_max_ > modal_scroll_ + 1;
+    char key[400];
+    snprintf(key, sizeof key, "%s %p %.2f %d", rkey, static_cast<const void *>(model_.selected()),
+             double(scroll_), rule ? 1 : 0);
+    layers_.base_changed = base_key_ != key;
+    if (layers_.base_changed) {
+        part_ = Part::Base;
+        draw(canvas, density);
+        part_ = Part::All;
+        base_regions_ = regions_;
+        base_default_ = default_action_;
+        base_cancel_ = cancel_action_;
+        base_key_ = key;
+    }
+    // The rows: over black and over white once per state, their regions
+    // kept in the picture's own pixels.
+    const Rect win = layers_.window;
+    const int lh = std::max(win.h, int(std::ceil((rows_end_ - rows_top_ + 16) * rows_s_)));
+    if (rows_key_ != rkey || layers_.rows.w != win.w || layers_.rows.h != lh) {
+        const float keep = modal_scroll_;
+        modal_scroll_ = 0;
+        bool first = true;
+        make_layer(layers_.rows, rkey, win.w, lh, canvas.bgra(), [&](Canvas &c) {
+            Ui ru{*this, c, model_, density, Space{rows_ox_, rows_oy_, rows_s_}, look, u.skin};
+            regions_.clear();
+            part_ = Part::Rows;
+            square_settings(ru, b, true);
+            part_ = Part::All;
+            if (first)
+                rows_regions_ = regions_;
+            first = false;
+        });
+        modal_scroll_ = keep;
+        rows_key_ = rkey;
+    }
+    const int off = std::clamp(int(std::round(modal_scroll_ * rows_s_)), 0,
+                               std::max(0, layers_.rows.h - 1));
+    regions_ = base_regions_;
+    default_action_ = base_default_;
+    cancel_action_ = base_cancel_;
+    for (const Region &r : rows_regions_) {
+        const int l = std::max(r.r.x + win.x, win.x), t = std::max(r.r.y + win.y - off, win.y);
+        const int rr = std::min(r.r.x + r.r.w + win.x, win.x + win.w),
+                  bb = std::min(r.r.y + r.r.h + win.y - off, win.y + win.h);
+        if (rr > l && bb > t)
+            regions_.push_back({{l, t, rr - l, bb - t}, r.key, r.action, r.enabled});
+    }
+    layers_.offset = off;
+    layers_.rule_shown = rule;
+    layers_.on = true;
+    return true;
+}
+
 void View::draw(Canvas &canvas, float density) {
+    if (part_ == Part::All) {
+        if (layering_ && draw_layered(canvas, density))
+            return;
+        layers_.on = false;
+        base_key_.clear();
+    }
     regions_.clear();
     default_action_ = nullptr;
     cancel_action_ = nullptr;

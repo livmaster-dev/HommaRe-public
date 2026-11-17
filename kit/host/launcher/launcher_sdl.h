@@ -40,6 +40,25 @@ std::unique_ptr<Platform> make_platform(SDL_Window *window);
 // Puts a canvas in the window: through a swapchain on `device`, or through
 // SDL's window surface without one. The native launcher on Linux
 // (linux/bridge.cpp) shows its frames with it too.
+// A picture laid over the canvas by the GPU: premultiplied, in the canvas's
+// order; `gen` moves on when its pixels change.
+struct LayerPicture {
+    const uint8_t *px = nullptr;
+    int w = 0, h = 0;
+    uint64_t gen = 0;
+};
+// The canvas and what the GPU lays over it (linux/view.h View::Layers):
+// rows `offset` down `rows` shown in `window`, and `rule` at `rule_at`.
+struct LayerFrame {
+    bool canvas_changed = true;
+    LayerPicture rows;
+    Rect window;
+    int offset = 0;
+    LayerPicture rule;
+    Rect rule_at;
+    bool rule_shown = false;
+};
+
 struct Presenter {
     gpu::Device *device = nullptr;
     gpu::Swapchain chain;
@@ -47,10 +66,18 @@ struct Presenter {
     gpu::Format format = gpu::Format::BGRA8;
     int w = 0, h = 0, tex_w = 0, tex_h = 0;
     SDL_Window *window = nullptr; // software presentation when there is no device
+    // The layers' textures and what they hold.
+    gpu::Texture rows_tex, rule_tex;
+    int rows_w = 0, rows_h = 0, rule_w = 0, rule_h = 0;
+    uint64_t rows_gen = 0, rule_gen = 0;
+    bool canvas_held = false; // `texture` holds the canvas the layers lie over
 
     bool open(void *surface, int width, int height);
     void resize(int width, int height);
     void show(const Canvas &c);
+    // The canvas (uploaded only when it changed) and the layers over it,
+    // composed on the GPU. False without a device: show() the canvas then.
+    bool show_layers(const Canvas &c, const LayerFrame &f);
     void close();
 };
 
