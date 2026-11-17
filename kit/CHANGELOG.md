@@ -309,9 +309,10 @@
 - The launcher in a window about as wide as tall (0.85 to 1.2 wide a height,
   the shorter side 480 points or more: a foldable's opened screen) has a
   layout of its own, at the window's own points, drawn as the game's menus
-  are on such a screen: the grey slate behind (a gradient, a grain tile and
-  a vignette, made in code), the ChangeProfile parchment sheet with its
-  slate middle, the khaki and gold buttons, the options' dark field, the
+  are on such a screen: the game's picture behind and its logo at the top,
+  as in the other layouts; the ChangeProfile parchment sheet's frame
+  round the grey slate (a gradient, a grain tile and a vignette, made in
+  code once per panel size), the khaki and gold buttons, the options' dark field, the
   quest name's frame round the splash (five more textures read from the
   install, optional; the skin's bake is redone once). The games are three
   cards, the selected one's panel under them with Play (56 points) and the
