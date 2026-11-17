@@ -1489,6 +1489,19 @@
    "pl": "Pliki niezgodne z manifestem instalatora: {count} ({list}). Instalator może być uszkodzony — pobierz go ponownie.",
    "zh-Hans": "有 {count} 个文件与安装程序清单不符（{list}）。安装程序可能已损坏：请重新下载。"
   },
+  "launching": {
+   "args": ["name"],
+   "en": "Starting {name}…",
+   "ru": "Запускаем «{name}»…",
+   "cs": "Spouští se {name}…",
+   "de": "{name} wird gestartet…",
+   "es": "Iniciando {name}…",
+   "fr": "Lancement de {name}…",
+   "it": "Avvio di {name}…",
+   "hu": "{name} indítása…",
+   "pl": "Uruchamianie: {name}…",
+   "zh-Hans": "正在启动“{name}”…"
+  },
   "installing": {
    "args": [
     "name"

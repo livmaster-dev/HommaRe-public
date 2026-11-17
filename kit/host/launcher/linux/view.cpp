@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <optional>
 
 namespace launcher::native {
@@ -225,7 +227,7 @@ struct View::Ui {
         return v.hover_ == key;
     }
     bool pressed(const std::string &key) const {
-        return v.pressed_ == key && v.hover_ == key;
+        return (v.pressed_ == key && v.hover_ == key) || (!key.empty() && v.flash_ == key);
     }
     // Where what is drawn can be pressed: a scrolled list's rows hidden under
     // its header and footer cannot (w 0: anywhere).
@@ -410,14 +412,10 @@ float button_width(const Ui &u, Kind k, const std::string &label) {
     return std::max(m.min_width, u.width(label, button_style(k)) + 2 * float(m.h));
 }
 
-// The game's button: its face for the state, its Highlight added on hover;
-// `height` and `size` (0: the kind's own) stretch it and its words.
+// The game's button: its face for the state, its Highlight added on hover.
 void skin_button(Ui &u, Kind k, float x, float y, float w, const std::string &label,
-                 const std::string &key, std::function<void()> action, bool enabled = true,
-                 float height = 0, float size = 0) {
-    ButtonMetrics m = metrics(k);
-    if (height > 0)
-        m.height = height;
+                 const std::string &key, std::function<void()> action, bool enabled = true) {
+    const ButtonMetrics m = metrics(k);
     const Skin &skin = *u.skin;
     const bool hover = enabled && u.hovered(key), down = enabled && u.pressed(key);
     const Tex face = !enabled ? m.disabled : down ? m.pushed : m.normal;
@@ -425,8 +423,6 @@ void skin_button(Ui &u, Kind k, float x, float y, float w, const std::string &la
     if (hover && !down)
         u.nine(skin[m.highlight], x, y, w, m.height, m.v, m.h, m.v, m.h, 255, Blend::Add);
     Style st = button_style(k);
-    if (size > 0)
-        st.size = size;
     st.color = !enabled ? skin_color::gold_disabled
                : hover  ? skin_color::gold_hover
                         : skin_color::gold;
@@ -972,9 +968,9 @@ float chip_height(const Ui &u) {
 }
 
 void gold_button(Ui &u, float x, float y, float w, const std::string &label, const std::string &key,
-                 std::function<void()> action, bool enabled = true, float height = 52) {
+                 std::function<void()> action, bool enabled = true) {
     const bool down = enabled && u.pressed(key);
-    const Rect r = u.sp.r(x, y + (down ? 1 : 0), w, height);
+    const Rect r = u.sp.r(x, y + (down ? 1 : 0), w, 52);
     if (enabled)
         u.c.shadow({r.x + r.h / 2, r.y + int(4 * u.sp.s), r.w - r.h, r.h}, int(18 * u.sp.s),
                    alpha(theme::gold, down ? 0.15f : 0.4f));
@@ -985,8 +981,8 @@ void gold_button(Ui &u, float x, float y, float w, const std::string &label, con
         u.c.rounded(r, r.h / 2, {{0, rgbf(0.42f, 0.42f, 0.42f)}, {1, rgbf(0.30f, 0.30f, 0.30f)}});
     u.c.rounded(r, r.h / 2, rgbf(1, 1, 1, enabled ? 0.3f : 0.1f), 1);
     const Style st{Face::SerifBold, 19, alpha(theme::ink, enabled ? 0.92f : 0.5f), 1.2f};
-    u.say(x, y + (height - u.line(st)) / 2 + (down ? 1 : 0), u.fit(label, st, w - 40), st, w, 0.5f);
-    u.hit(x, y, w, height, key, std::move(action), enabled);
+    u.say(x, y + (52 - u.line(st)) / 2 + (down ? 1 : 0), u.fit(label, st, w - 40), st, w, 0.5f);
+    u.hit(x, y, w, 52, key, std::move(action), enabled);
 }
 
 float gold_width(const Ui &u, const std::string &label) {
@@ -994,19 +990,14 @@ float gold_width(const Ui &u, const std::string &label) {
 }
 
 void ghost_button(Ui &u, float x, float y, float w, const std::string &label,
-                  const std::string &key, std::function<void()> action, float height = 34,
-                  float size = 13) {
+                  const std::string &key, std::function<void()> action) {
     const bool down = u.pressed(key);
-    const Rect r = u.sp.r(x, y, w, height);
-    u.c.rounded(r, std::min(r.h / 2, int(17 * u.sp.s)),
-                rgbf(1, 1, 1,
-                     down             ? 0.14f
-                     : u.hovered(key) ? 0.10f
-                                      : 0.07f));
-    u.c.rounded(r, std::min(r.h / 2, int(17 * u.sp.s)), theme::stroke, 1);
-    const Style st{Face::Sans, size, alpha(theme::text, down ? 0.6f : 0.88f)};
-    u.say(x, y + (height - u.line(st)) / 2, u.fit(label, st, w - 16), st, w, 0.5f);
-    u.hit(x, y, w, height, key, std::move(action));
+    const Rect r = u.sp.r(x, y, w, 34);
+    u.c.rounded(r, r.h / 2, rgbf(1, 1, 1, down ? 0.14f : u.hovered(key) ? 0.10f : 0.07f));
+    u.c.rounded(r, r.h / 2, theme::stroke, 1);
+    const Style st{Face::Sans, 13, alpha(theme::text, down ? 0.6f : 0.88f)};
+    u.say(x, y + (34 - u.line(st)) / 2, label, st, w, 0.5f);
+    u.hit(x, y, w, 34, key, std::move(action));
 }
 
 float ghost_width(const Ui &u, const std::string &label) {
@@ -1769,13 +1760,11 @@ void alert(Ui &u, const std::string &text) {
     const float W = u.look.width, H = u.look.height;
     u.c.fill({0, 0, u.c.width(), u.c.height()},
              skinned ? rgbf(0.063f, 0.031f, 0.012f, 0.62f) : rgbf(0, 0, 0, 0.45f));
-    // A square window's dialog: as wide as the window lets it (Look::square).
-    const bool square = u.look.square;
-    const float w = square ? std::min(640.0f, W - 32) : std::min(560.0f, W - 48);
+    const float w = std::min(560.0f, W - 48);
     const Style st = skinned ? Style{Face::Body, 16, skin_color::ink, 0, false, 3}
-                             : Style{Face::Sans, square ? 15.0f : 14.0f, theme::text, 0, false, 3};
+                             : Style{Face::Sans, 14, theme::text, 0, false, 3};
     const auto ls = u.wrap(text, st, w - 72);
-    const float bh = square ? 48 : skinned ? 50 : 34;
+    const float bh = skinned ? 50 : 34;
     const float h = std::min(H - 32, 36 + u.height(ls.size(), st) + 24 + bh + 32);
     const float x = (W - w) / 2, y = (H - h) / 2;
     const Rect r = u.sp.r(x, y, w, h);
@@ -1795,13 +1784,11 @@ void alert(Ui &u, const std::string &text) {
     u.c.reset_clip();
     const std::string label = t("ok");
     if (skinned) {
-        const float bw = std::max(square ? 150.0f : 0.0f, button_width(u, Kind::Dialog, label));
-        skin_button(u, Kind::Dialog, x + (w - bw) / 2, y + h - 32 - bh, bw, label, "ok", ok, true,
-                    bh);
+        const float bw = button_width(u, Kind::Dialog, label);
+        skin_button(u, Kind::Dialog, x + (w - bw) / 2, y + h - 32 - bh, bw, label, "ok", ok);
     } else {
-        const float bw = std::max(square ? 150.0f : 90.0f, ghost_width(u, label));
-        ghost_button(u, x + (w - bw) / 2, y + h - 32 - bh, bw, label, "ok", ok, bh,
-                     square ? 15.0f : 13.0f);
+        const float bw = std::max(90.0f, ghost_width(u, label));
+        ghost_button(u, x + (w - bw) / 2, y + h - 32 - bh, bw, label, "ok", ok);
     }
     u.v.default_action_ = ok;
     u.v.cancel_action_ = ok;
@@ -1935,95 +1922,281 @@ float gog_panel(Ui &u, float H, bool draw) {
 // A window about as wide as tall (Look::square)
 // ---------------------------------------------------------------------------
 // The games as cards over the selected one's panel, and the dialogs nearly
-// as big as the window, at the window's own points: a foldable's inner
-// screen, where the layouts above came out a strip of small print. Either
-// look's own pieces (the game's parchment and buttons, or the flat panels),
-// at the sizes a finger needs: 48 points and up, the main buttons 56.
+// as big as the window, at the window's own points: a foldable's opened
+// screen, where the layouts above came out a strip of small print. Drawn as
+// the game's own menus are on such a screen (native-screens, the design's
+// "folds" canvas): the grey slate behind, the parchment sheet with its slate
+// middle, the khaki and gold buttons, the dark fields; at the sizes a finger
+// needs, 48 points and up, the main buttons 56. Without the game's textures
+// (no install yet) the same shapes in their colours.
 
 using namespace square;
 
-// What the square screens put on a panel, per look.
-struct SqInk {
-    Color title, text, muted, accent;
-};
-
-SqInk sq_ink(const Ui &u) {
-    if (u.skin)
-        return {skin_color::navy, skin_color::ink, skin_color::ink_muted, skin_color::brown};
-    return {theme::text, theme::dim, theme::faint, theme::gold};
+// The design's colours on the slate and the sheet.
+namespace sq_color {
+const Color cream = rgb(0xf1e6cf), gold = rgb(0xf7de8c), muted = rgb(0xc9bfae),
+            soft = rgb(0xd9cbae), legal = rgb(0xa9a196), dark = rgb(0x2a1a0c),
+            ready = rgb(0x8fd89a), note = rgb(0xcfc6b6), rim = rgb(0x8a5a2b), well = rgb(0x1a1410),
+            ring = rgb(0xe9c877);
 }
 
-Style sq_heading(const Ui &u, float size) {
-    return u.skin ? Style{Face::Menu, size, skin_color::navy}
-                  : Style{Face::SerifBold, size * 0.86f, theme::text};
+// The design's faces: Cormorant for titles and the gold buttons, the sans
+// for the rest (where the device has neither, the kit's Open Sans).
+Style sq_title(float size, Color c = sq_color::gold) {
+    return {Face::Menu, size, c};
+}
+Style sq_text(float size, Color c = sq_color::cream, bool bold = false) {
+    return {bold ? Face::SansBold : Face::Sans, size, c, 0, false, 2};
+}
+Style sq_caps(Color c = sq_color::muted) {
+    return {Face::SansBold, 13, c, 1.5f, true};
 }
 
-Style sq_label(const Ui &u, float size = 15) {
-    return u.skin ? Style{Face::Label, size, skin_color::ink}
-                  : Style{Face::SansBold, size, theme::text};
+// The slate behind everything: a grey gradient, a grain tile repeated pixel
+// for pixel, a round vignette; one picture per window size.
+const Image &sq_grain(View &v) {
+    auto it = v.cache_.find("slate-grain");
+    if (it != v.cache_.end())
+        return it->second;
+    // Value noise over a wrapping lattice (four octaves) and a fine grain:
+    // light specks to 13 %, dark mottling to 20 %, seamless at 256.
+    constexpr int N = 256;
+    uint32_t seed = 5;
+    auto rnd = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return float(seed >> 8) / float(1u << 24);
+    };
+    struct Octave {
+        int cells;
+        float weight;
+        std::vector<float> lattice;
+    };
+    std::vector<Octave> octaves = {
+        {4, 0.45f, {}}, {8, 0.28f, {}}, {16, 0.17f, {}}, {32, 0.10f, {}}};
+    for (Octave &o : octaves)
+        for (int i = 0; i < o.cells * o.cells; ++i)
+            o.lattice.push_back(rnd());
+    Image img;
+    img.w = img.h = N;
+    img.px.resize(size_t(N) * N * 4);
+    for (int y = 0; y < N; ++y)
+        for (int x = 0; x < N; ++x) {
+            float v0 = 0;
+            for (const Octave &o : octaves) {
+                const float fx = float(x) / N * float(o.cells), fy = float(y) / N * float(o.cells);
+                const int x0 = int(fx) % o.cells, y0 = int(fy) % o.cells;
+                const int x1 = (x0 + 1) % o.cells, y1 = (y0 + 1) % o.cells;
+                const float tx = fx - std::floor(fx), ty = fy - std::floor(fy);
+                const float sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+                auto at = [&](int i, int j) { return o.lattice[size_t(j * o.cells + i)]; };
+                const float a = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * sx;
+                const float b = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * sx;
+                v0 += (a + (b - a) * sy) * o.weight;
+            }
+            const float s = (v0 - 0.5f) * 2 * 0.75f + (rnd() - 0.5f) * 0.5f;
+            uint8_t *p = &img.px[(size_t(y) * N + size_t(x)) * 4];
+            // Premultiplied: white at `a`, or black at `a`.
+            const uint8_t a = uint8_t(std::min(255.0f, s >= 0 ? s * 34 : -s * 52));
+            p[0] = p[1] = p[2] = s >= 0 ? a : 0;
+            p[3] = a;
+        }
+    return v.cache_.emplace("slate-grain", std::move(img)).first->second;
 }
 
-Style sq_body(const Ui &u, float size = 15, bool muted = false) {
-    const SqInk ink = sq_ink(u);
-    return u.skin ? Style{Face::Body, size, muted ? ink.muted : ink.text, 0, false, 2}
-                  : Style{Face::Sans, size, muted ? ink.muted : ink.text, 0, false, 2};
-}
-
-// Small capitals over a list: on a panel, or (`backdrop`) on the screen's own.
-Style sq_caption(const Ui &u, bool backdrop) {
-    if (u.skin)
-        return {Face::Label,
-                13,
-                backdrop ? skin_color::legal : skin_color::brown,
-                1.5f,
-                true,
-                0,
-                backdrop ? std::optional<Color>(rgbf(0, 0, 0)) : std::nullopt};
-    return {Face::SansBold, 12, theme::faint, 1.5f, true};
-}
-
-float sq_pad(const Ui &u) {
-    return u.skin ? 22 : 18;
-}
-
-// The look's panel: the game's parchment, or the flat look's dark glass
-// (a dialog's nearly opaque, as the flat look's dialogs).
-void sq_panel(Ui &u, const char *key, float x, float y, float w, float h, bool dialog = false) {
-    const Rect r = u.sp.r(x, y, w, h);
-    if (u.skin) {
-        u.cast(key, r, 14, 10, 0.5f, [&](Canvas &c, Rect b) {
-            c.nine_slice(u.white((*u.skin)[Tex::Parchment]), b, 22, 22, 22, 22, u.sp.s);
-        });
-        u.nine((*u.skin)[Tex::Parchment], x, y, w, h, 22, 22, 22, 22);
-    } else {
-        u.c.shadow({r.x, r.y + int(10 * u.sp.s), r.w, r.h}, int(24 * u.sp.s), rgbf(0, 0, 0, 0.45f));
-        u.c.rounded(r, int(16 * u.sp.s), alpha(theme::ink, dialog ? 0.97f : 0.86f));
-        u.c.rounded(r, int(16 * u.sp.s), theme::stroke, 1);
+void sq_slate(Ui &u) {
+    char key[64];
+    snprintf(key, sizeof key, "slate:%dx%d", u.c.width(), u.c.height());
+    auto it = u.v.cache_.find(key);
+    if (it == u.v.cache_.end()) {
+        for (auto old = u.v.cache_.begin(); old != u.v.cache_.end();)
+            old = old->first.compare(0, 6, "slate:") == 0 ? u.v.cache_.erase(old) : std::next(old);
+        const Image &grain = sq_grain(u.v);
+        const int W = u.c.width(), H = u.c.height();
+        Image img;
+        img.w = W;
+        img.h = H;
+        img.px.resize(size_t(W) * size_t(H) * 4);
+        const float cx = 0.5f * float(W), cy = 0.4f * float(H);
+        const float far = std::hypot(std::max(cx, float(W) - cx), std::max(cy, float(H) - cy));
+        for (int y = 0; y < H; ++y) {
+            // #3A3D41, #2B2D30 halfway, #1C1D20 at the foot.
+            const float t = float(y) / float(std::max(1, H - 1));
+            const float k = t < 0.5f ? t * 2 : (t - 0.5f) * 2;
+            const float g0[3] = {0x3a, 0x3d, 0x41}, g1[3] = {0x2b, 0x2d, 0x30},
+                        g2[3] = {0x1c, 0x1d, 0x20};
+            float row[3];
+            for (int i = 0; i < 3; ++i)
+                row[i] = t < 0.5f ? g0[i] + (g1[i] - g0[i]) * k : g1[i] + (g2[i] - g1[i]) * k;
+            const uint8_t *gr = &grain.px[size_t(y % grain.h) * size_t(grain.w) * 4];
+            uint8_t *out = &img.px[size_t(y) * size_t(W) * 4];
+            for (int x = 0; x < W; ++x) {
+                const uint8_t *g = gr + size_t(x % grain.w) * 4;
+                const float ga = float(g[3]) / 255;
+                // The vignette: clear to 45 % of the way to the farthest
+                // corner, #08090A at 0.6 there.
+                const float d = std::hypot(float(x) - cx, float(y) - cy) / far;
+                const float va = d <= 0.45f ? 0 : 0.6f * std::min(1.0f, (d - 0.45f) / 0.55f);
+                for (int i = 0; i < 3; ++i) {
+                    float c = row[i] * (1 - ga) + float(g[i]);
+                    c = c * (1 - va) + 9 * va;
+                    out[size_t(x) * 4 + size_t(i)] = uint8_t(std::clamp(c, 0.0f, 255.0f));
+                }
+                out[size_t(x) * 4 + 3] = 255;
+            }
+        }
+        it = u.v.cache_.emplace(key, std::move(img)).first;
     }
+    u.c.image(it->second, {0, 0, u.c.width(), u.c.height()});
 }
 
-// The main button (56 points) and the others (48), in the look's own.
-void sq_main_button(Ui &u, float x, float y, float w, const std::string &label,
-                    const std::string &key, std::function<void()> action, bool enabled = true) {
-    if (u.skin)
-        skin_button(u, Kind::Large, x, y, w, label, key, std::move(action), enabled, kMain, 20);
+// A texture's strips packed together (the cols and rows kept, in texels),
+// as the game's menus cut their buttons past what is drawn in the middle;
+// made once.
+const Image *sq_packed(Ui &u, Tex t, std::initializer_list<std::pair<int, int>> cols,
+                       std::initializer_list<std::pair<int, int>> rows) {
+    if (!u.skin || !u.skin->has(t))
+        return nullptr;
+    const std::string key = "packed:" + std::to_string(int(t)) + ":" +
+                            std::to_string(reinterpret_cast<uintptr_t>(u.skin));
+    auto it = u.v.cache_.find(key);
+    if (it != u.v.cache_.end())
+        return &it->second;
+    const Image &src = (*u.skin)[t];
+    Image out;
+    for (auto c : cols)
+        out.w += std::max(0, std::min(c.second, src.w) - c.first);
+    for (auto r : rows)
+        out.h += std::max(0, std::min(r.second, src.h) - r.first);
+    if (out.w <= 0 || out.h <= 0)
+        return nullptr;
+    out.px.resize(size_t(out.w) * size_t(out.h) * 4);
+    int oy = 0;
+    for (auto r : rows)
+        for (int y = r.first; y < std::min(r.second, src.h); ++y, ++oy) {
+            int ox = 0;
+            for (auto c : cols)
+                for (int x = c.first; x < std::min(c.second, src.w); ++x, ++ox)
+                    memcpy(&out.px[(size_t(oy) * size_t(out.w) + size_t(ox)) * 4],
+                           &src.px[(size_t(y) * size_t(src.w) + size_t(x)) * 4], 4);
+        }
+    return &u.v.cache_.emplace(key, std::move(out)).first->second;
+}
+
+// A nine-slice at `k` points a texel, its borders at most a third of the box.
+void sq_nine(Ui &u, const Image &img, Rect r, int top, int left, int bottom, int right, float k,
+             bool middle = true, int opacity = 255, Blend blend = Blend::Over) {
+    u.c.nine_slice(img, r, top, left, bottom, right, k * u.sp.s, opacity, blend, middle);
+}
+
+// The parchment sheet with its slate middle: the cards, the panels, the
+// dialogs. With `shadow`, it casts one.
+void sq_sheet(Ui &u, const char *key, float x, float y, float w, float h, bool shadow = true) {
+    const Rect r = u.sp.r(x, y, w, h);
+    if (u.skin && u.skin->has(Tex::Sheet)) {
+        const Image &sheet = (*u.skin)[Tex::Sheet];
+        if (shadow)
+            u.cast(key, r, 12, 8, 0.55f, [&](Canvas &c, Rect b) {
+                c.nine_slice(u.white(sheet), b, 36, 36, 34, 30, 0.55f * u.sp.s);
+            });
+        // Its middle holds the profile screen's list and scroll bar: the
+        // border alone, over a clean patch of its slate stretched to fill
+        // it (Kit.sheetFill in native-screens/GameKit.swift).
+        const float k = 0.55f * u.sp.s;
+        const int l = int(std::lround(36 * k)), t = int(std::lround(36 * k));
+        const int rr = int(std::lround(30 * k)), b = int(std::lround(34 * k));
+        if (r.w > l + rr && r.h > t + b)
+            u.c.image(sheet, {r.x + l - 2, r.y + t - 2, r.w - l - rr + 4, r.h - t - b + 4}, 255,
+                      Blend::Over,
+                      {50, 42, std::min(280, sheet.w - 50), std::min(86, sheet.h - 42)});
+        sq_nine(u, sheet, r, 36, 36, 34, 30, 0.55f, false);
+        return;
+    }
+    if (shadow)
+        u.c.shadow({r.x, r.y + int(8 * u.sp.s), r.w, r.h}, int(16 * u.sp.s), rgbf(0, 0, 0, 0.5f));
+    u.c.rounded(r, int(6 * u.sp.s), {{0, rgb(0x4a4642)}, {1, rgb(0x3a3632)}});
+    u.c.rounded(r, int(6 * u.sp.s), rgb(0xd9a865), std::max(2, int(5 * u.sp.s)));
+    u.c.rounded(r, int(6 * u.sp.s), rgb(0x7a4f24), std::max(1, int(1.2f * u.sp.s)));
+}
+
+// The sheet's border, in points, inside which its words go.
+constexpr float kSheetL = 20, kSheetT = 20, kSheetR = 17, kSheetB = 19;
+
+// The dark field with its brown rim: a segmented choice's well, a step, a row.
+void sq_field(Ui &u, Rect r) {
+    if (u.skin && u.skin->has(Tex::Field)) {
+        sq_nine(u, (*u.skin)[Tex::Field], r, 8, 8, 8, 8, 0.625f);
+        return;
+    }
+    u.c.rounded(r, int(6 * u.sp.s), sq_color::well);
+    u.c.rounded(r, int(6 * u.sp.s), sq_color::rim, std::max(1, int(1.2f * u.sp.s)));
+}
+
+// The khaki button's face (most buttons), pressed or not, lit on hover.
+void sq_khaki_face(Ui &u, Rect r, bool down, bool hover) {
+    const std::initializer_list<std::pair<int, int>> cols = {{0, 18}, {60, 61}, {118, 136}};
+    const std::initializer_list<std::pair<int, int>> rows = {{0, 18}, {24, 25}, {31, 49}};
+    // Its borders all but the one row and column packed between them (the
+    // face is cut to 48 rows, the highlight has 49).
+    auto nine = [&](const Image &img, Blend blend) {
+        sq_nine(u, img, r, 18, 18, img.h - 19, img.w - 19, 0.556f, true, 255, blend);
+    };
+    if (const Image *face = sq_packed(u, down ? Tex::ButtonPushed : Tex::Button, cols, rows)) {
+        nine(*face, Blend::Over);
+        if (hover && !down)
+            if (const Image *lit = sq_packed(u, Tex::ButtonHighlight, cols, rows))
+                nine(*lit, Blend::Add);
+        return;
+    }
+    u.c.rounded(r, int(7 * u.sp.s), down ? rgb(0x2e2a20) : hover ? rgb(0x4a4232) : rgb(0x3d372a));
+    u.c.rounded(r, int(7 * u.sp.s), rgb(0xb07a3a), std::max(2, int(2.5f * u.sp.s)));
+}
+
+// The gold button's face (a screen's main action).
+void sq_gold_face(Ui &u, Rect r, bool down, bool hover, bool enabled) {
+    const std::initializer_list<std::pair<int, int>> cols = {{0, 14}, {16, 17}, {44, 58}};
+    const std::initializer_list<std::pair<int, int>> rows = {{0, 13}, {16, 17}, {21, 34}};
+    if (const Image *face =
+            sq_packed(u, down ? Tex::GoldButtonPushed : Tex::GoldButton, cols, rows)) {
+        sq_nine(u, *face, r, 13, 14, 13, 14, 0.69f, true, enabled ? 255 : 120);
+        if (hover && !down && enabled)
+            u.c.rounded(r, int(6 * u.sp.s), rgbf(1, 0.95f, 0.8f, 0.12f));
+        return;
+    }
+    if (enabled)
+        u.c.rounded(r, int(7 * u.sp.s),
+                    {{0, down ? rgb(0xc99a3e) : rgb(0xf7de8c)},
+                     {0.55f, rgb(0xd6a446)},
+                     {1, rgb(0x9a6e26)}});
     else
-        gold_button(u, x, y, w, label, key, std::move(action), enabled, kMain);
+        u.c.rounded(r, int(7 * u.sp.s), {{0, rgb(0x8a7a5a)}, {1, rgb(0x5a4e3a)}});
+    u.c.rounded(r, int(7 * u.sp.s), rgb(0x6b4318), std::max(1, int(1.5f * u.sp.s)));
 }
 
-void sq_button(Ui &u, float x, float y, float w, const std::string &label, const std::string &key,
-               std::function<void()> action, bool enabled = true) {
-    // Its words a little smaller (to 13) before they are cut.
-    const Style st = u.skin ? Style{Face::Label, 15} : Style{Face::Sans, 15};
-    const float size = u.shrink(label, st, w - (u.skin ? 40 : 20), 13.0f / 15).size;
-    if (u.skin)
-        skin_button(u, Kind::Small, x, y, w, label, key, std::move(action), enabled, kTouch, size);
+// A button: gold (its words dark, the title face) or khaki (gold words).
+void sq_button(Ui &u, float x, float y, float w, float h, const std::string &label,
+               const std::string &key, std::function<void()> action, bool gold, bool enabled = true,
+               float size = 0) {
+    const bool down = enabled && u.pressed(key), hover = enabled && u.hovered(key);
+    const Rect r = u.sp.r(x, y, w, h);
+    if (gold)
+        sq_gold_face(u, r, down, hover, enabled);
     else
-        ghost_button(u, x, y, w, label, key, enabled ? std::move(action) : nullptr, kTouch, size);
+        sq_khaki_face(u, r, down, hover);
+    Style st =
+        gold ? sq_title(size > 0 ? size : (h >= kMain ? 24 : 21), sq_color::dark)
+             : sq_text(size > 0 ? size : 15, enabled ? sq_color::gold : sq_color::muted, true);
+    if (!enabled)
+        st.color = alpha(st.color, 0.55f);
+    if (!label.empty()) {
+        // A little smaller (to 80 %) before the words are cut.
+        st = u.shrink(label, st, w - 24, 0.8f);
+        u.say(x, y + (h - u.line(st)) / 2 + (down ? 1 : 0), u.fit(label, st, w - 20), st, w, 0.5f);
+    }
+    u.hit(x, y, w, h, key, enabled ? std::move(action) : nullptr, enabled);
 }
 
-float sq_button_width(const Ui &u, const std::string &label) {
-    return u.skin ? u.width(label, {Face::Label, 15}) + 40 : u.width(label, {Face::Sans, 15}) + 36;
+float sq_button_width(const Ui &u, const std::string &label, bool gold) {
+    return u.width(label, gold ? sq_title(21) : sq_text(15, sq_color::gold, true)) + 44;
 }
 
 // A line `width` points thick, its ends round, smoothed: the icons' strokes.
@@ -2054,7 +2227,7 @@ void sq_stroke(Ui &u, float x0, float y0, float x1, float y1, float width, Color
 enum class Glyph { Gear, Download, Close, Check };
 
 void sq_glyph(Ui &u, Glyph g, float x, float y, float size, Color c) {
-    const float k = size / 24, wd = 2 * k;
+    const float k = size / 24, wd = 1.9f * k;
     auto line = [&](float x0, float y0, float x1, float y1) {
         sq_stroke(u, x + x0 * k, y + y0 * k, x + x1 * k, y + y1 * k, wd, c);
     };
@@ -2063,14 +2236,14 @@ void sq_glyph(Ui &u, Glyph g, float x, float y, float size, Color c) {
         const float pi = 3.14159265f;
         for (int i = 0; i < 24; ++i) {
             const float a0 = float(i) * 2 * pi / 24, a1 = float(i + 1) * 2 * pi / 24;
-            line(12 + 6 * std::cos(a0), 12 + 6 * std::sin(a0), 12 + 6 * std::cos(a1),
-                 12 + 6 * std::sin(a1));
+            line(12 + 5.5f * std::cos(a0), 12 + 5.5f * std::sin(a0), 12 + 5.5f * std::cos(a1),
+                 12 + 5.5f * std::sin(a1));
         }
         for (int i = 0; i < 8; ++i) {
             const float a = float(i) * pi / 4 + pi / 8;
-            sq_stroke(u, x + (12 + 7 * std::cos(a)) * k, y + (12 + 7 * std::sin(a)) * k,
-                      x + (12 + 9.6f * std::cos(a)) * k, y + (12 + 9.6f * std::sin(a)) * k,
-                      3.4f * k, c);
+            sq_stroke(u, x + (12 + 6.5f * std::cos(a)) * k, y + (12 + 6.5f * std::sin(a)) * k,
+                      x + (12 + 9.4f * std::cos(a)) * k, y + (12 + 9.4f * std::sin(a)) * k,
+                      3.2f * k, c);
         }
         break;
     }
@@ -2091,73 +2264,42 @@ void sq_glyph(Ui &u, Glyph g, float x, float y, float size, Color c) {
     }
 }
 
-// A square button with an icon: the game's small button, or a flat ring.
+// A khaki square with an icon in gold.
 void sq_icon_button(Ui &u, float x, float y, Glyph g, const std::string &key,
-                    std::function<void()> action, bool on_panel) {
-    Color c;
-    if (u.skin) {
-        skin_button(u, Kind::Small, x, y, kTouch, "", key, std::move(action), true, kTouch);
-        c = u.hovered(key) ? skin_color::gold_hover : skin_color::gold;
-    } else {
-        const bool down = u.pressed(key);
-        const Rect r = u.sp.r(x, y, kTouch, kTouch);
-        u.c.rounded(r, r.h / 2,
-                    rgbf(1, 1, 1,
-                         down             ? 0.16f
-                         : u.hovered(key) ? 0.12f
-                         : on_panel       ? 0.07f
-                                          : 0.09f));
-        u.c.rounded(r, r.h / 2, theme::stroke, 1);
-        u.hit(x, y, kTouch, kTouch, key, std::move(action));
-        c = alpha(theme::text, 0.9f);
-    }
-    sq_glyph(u, g, x + 12, y + 12, 24, c);
+                    std::function<void()> action) {
+    sq_button(u, x, y, kTouch, kTouch, "", key, std::move(action), false);
+    sq_glyph(u, g, x + 12, y + 12, 24, u.hovered(key) ? rgb(0xfff1c4) : sq_color::gold);
 }
 
-// A choice that is on or off: a segment, a settings section, a language.
-// The chosen one gold, the others dark, as the options' fields.
-void sq_choice_face(Ui &u, Rect r, bool on, bool hover, int radius) {
-    if (on) {
-        u.c.rounded(r, radius, {{0, rgb(0xf3d27e)}, {0.55f, rgb(0xd6a446)}, {1, rgb(0xa8762a)}});
-        u.c.rounded(r, radius, alpha(rgb(0xfff1c4), 0.7f), 1);
-    } else if (u.skin) {
-        u.c.rounded(r, radius, rgbf(0.10f, 0.08f, 0.06f, hover ? 0.70f : 0.80f));
-        u.c.rounded(r, radius, alpha(skin_color::brown, 0.9f), 1);
-    } else {
-        u.c.rounded(r, radius, rgbf(1, 1, 1, hover ? 0.11f : 0.06f));
-        u.c.rounded(r, radius, theme::stroke, 1);
-    }
-}
-
-Style sq_choice_text(const Ui &u, bool on, float size) {
-    const Color text = on ? rgb(0x2a1a0c) : u.skin ? skin_color::cream : theme::text;
-    return {on ? Face::SansBold : Face::Sans, size, text};
-}
-
-// A button that is a choice, its words at the leading edge (a section, a language).
+// A choice that is on or off as a button of its own (a section, a
+// language): gold when chosen, khaki otherwise; its words at the leading edge.
 void sq_option(Ui &u, float x, float y, float w, float h, const std::string &label, bool on,
                const std::string &key, std::function<void()> action, float size = 15) {
-    sq_choice_face(u, u.sp.r(x, y, w, h), on, u.hovered(key), int(6 * u.sp.s));
-    const Style st = sq_choice_text(u, on, size);
-    u.say(x + 12, y + (h - u.line(st)) / 2, u.fit(label, st, w - 24), st);
+    const bool down = u.pressed(key), hover = u.hovered(key);
+    const Rect r = u.sp.r(x, y, w, h);
+    if (on)
+        sq_gold_face(u, r, down, hover, true);
+    else
+        sq_khaki_face(u, r, down, hover);
+    const Style st = sq_text(size, on ? sq_color::dark : sq_color::cream, on);
+    u.say(x + 14, y + (h - u.line(st)) / 2, u.fit(label, st, w - 28), st);
     u.hit(x, y, w, h, key, std::move(action));
 }
 
-// A row's choices as one segmented control 44 points tall; in two rows where
-// their words do not fit one. Its height.
+// A row's choices as one segmented control 44 points tall: the dark field,
+// the chosen one gold; each as wide as its words need, the rest shared out;
+// in two rows where they do not fit one. Its height.
 float sq_segments(Ui &u, float x, float y, float w, const std::vector<std::string> &choices,
                   int chosen, const std::string &key, const std::function<void(int)> &choose,
                   bool draw) {
     const int n = int(choices.size());
     if (n == 0)
         return 0;
-    // The words at 14, down to 12, in the chosen one's bold, must fit: each
-    // segment as wide as its words need, what is left shared out evenly.
     auto need = [&](int from, int to, float size) {
         float sum = 0;
         for (int i = from; i < to; ++i)
-            sum += u.width(choices[size_t(i)], sq_choice_text(u, true, size)) + 16;
-        return sum;
+            sum += u.width(choices[size_t(i)], sq_text(size, sq_color::dark, true)) + 18;
+        return sum + 8;
     };
     auto fits = [&](int per_row, float size) {
         for (int from = 0; from < n; from += per_row)
@@ -2179,35 +2321,29 @@ float sq_segments(Ui &u, float x, float y, float w, const std::vector<std::strin
     if (!draw)
         return h;
     const int per_row = (n + rows - 1) / rows;
-    const Rect box = u.sp.r(x, y, w, h);
-    const int radius = int(7 * u.sp.s);
-    sq_choice_face(u, box, false, false, radius);
-    float sx = x;
+    sq_field(u, u.sp.r(x, y, w, h));
+    float sx = x + 4;
     for (int i = 0; i < n; ++i) {
         const int row = i / per_row, col = i % per_row;
         const int from = row * per_row, to = std::min(n, from + per_row);
         if (col == 0)
-            sx = x;
+            sx = x + 4;
         const float spare = std::max(0.0f, w - need(from, to, size)) / float(to - from);
-        const float sw = u.width(choices[size_t(i)], sq_choice_text(u, true, size)) + 16 + spare;
+        const float sw =
+            u.width(choices[size_t(i)], sq_text(size, sq_color::dark, true)) + 18 + spare;
         const float sy = y + float(row) * kSegment;
         const std::string k = key + ":" + std::to_string(i);
         const bool on = i == chosen;
-        if (on) {
-            sq_choice_face(u, u.sp.r(sx + 3, sy + 3, sw - 6, kSegment - 6), true, false,
-                           int(5 * u.sp.s));
-        } else {
-            if (u.hovered(k))
-                u.c.rounded(u.sp.r(sx + 3, sy + 3, sw - 6, kSegment - 6), int(5 * u.sp.s),
-                            rgbf(1, 1, 1, 0.08f));
-            if (col > 0 && i - 1 != chosen)
-                u.c.fill(u.sp.r(sx, sy + 10, 1 / u.sp.s, kSegment - 20),
-                         u.skin ? alpha(skin_color::brown, 0.9f) : theme::stroke);
-        }
+        if (on)
+            sq_gold_face(u, u.sp.r(sx, sy + 4, sw, kSegment - 8), u.pressed(k), u.hovered(k), true);
+        else if (u.hovered(k))
+            u.c.rounded(u.sp.r(sx, sy + 4, sw, kSegment - 8), int(5 * u.sp.s),
+                        rgbf(1, 1, 1, 0.07f));
+        if (!on && col > 0 && i - 1 != chosen)
+            u.c.fill(u.sp.r(sx, sy + 12, 1 / u.sp.s, kSegment - 24), alpha(sq_color::rim, 0.9f));
         if (row > 0 && col == 0)
-            u.c.fill(u.sp.r(x + 8, sy, w - 16, 1 / u.sp.s),
-                     u.skin ? alpha(skin_color::brown, 0.9f) : theme::stroke);
-        const Style st = sq_choice_text(u, on, size);
+            u.c.fill(u.sp.r(x + 8, sy, w - 16, 1 / u.sp.s), alpha(sq_color::rim, 0.9f));
+        const Style st = sq_text(size, on ? sq_color::dark : rgb(0xe6dcc8), on);
         u.say(sx, sy + (kSegment - u.line(st)) / 2, u.fit(choices[size_t(i)], st, sw - 8), st, sw,
               0.5f);
         const int idx = i;
@@ -2218,102 +2354,140 @@ float sq_segments(Ui &u, float x, float y, float w, const std::vector<std::strin
     return h;
 }
 
-// The look's own heading at the top of a dialog, a close button beside it.
+// A dialog's head: its title in gold, a close button beside it.
 void sq_dialog_head(Ui &u, float x, float y, float w, const std::string &title,
                     std::function<void()> close) {
-    const Style st = u.shrink(title, sq_heading(u, 27), w - kTouch - 12, 0.7f);
+    const Style st = u.shrink(title, sq_title(28), w - kTouch - 12, 0.7f);
     u.say(x, y + (kTouch - u.line(st)) / 2, u.fit(title, st, w - kTouch - 12), st);
-    sq_icon_button(u, x + w - kTouch, y, Glyph::Close, "close", std::move(close), true);
+    sq_icon_button(u, x + w - kTouch, y, Glyph::Close, "close", std::move(close));
 }
 
-// The words of a game's state for its card: the parchment's or the flat look's.
-std::pair<std::string, Color> sq_status(const Ui &u, const Entry &e) {
-    if (u.skin)
-        return skin_status(e);
+// A game's state for its card and dot: green when it plays, the parchment's
+// orange where something is wrong, grey otherwise.
+std::pair<std::string, Color> sq_status(const Entry &e) {
     const StatusInfo info = status_info(e);
-    return {info.label, info.color};
+    const std::string label = e.can_play() ? t("readyToPlay") : info.label;
+    switch (e.state.kind) {
+    case GameState::Ready:
+        return {label, e.playable_here ? sq_color::ready : rgb(0xa9b4f0)};
+    case GameState::NotFound:
+        return {label, sq_color::muted};
+    case GameState::Interrupted:
+        return {label, sq_color::gold};
+    default:
+        return {label, rgb(0xf3a35a)};
+    }
 }
 
-// A game's card: its splash, its title, its state; a tap selects it.
+// A game's card: its splash in a frame, its title, its state; a tap selects it.
 void sq_card(Ui &u, const Entry &e, float x, float y, float w, float h) {
     Model &m = u.m;
     const bool selected = e.spec.id == m.selected_id();
     const std::string key = "game:" + e.spec.id;
-    const Rect box = u.sp.r(x, y, w, h);
-    const float p = u.skin ? 12 : 10;
-    if (u.skin) {
-        u.cast("card", box, 10, 6, 0.45f, [&](Canvas &c, Rect b) {
-            c.nine_slice(u.white((*u.skin)[Tex::Parchment]), b, 22, 22, 22, 22, u.sp.s);
-        });
-        u.nine((*u.skin)[Tex::Parchment], x, y, w, h, 22, 22, 22, 22);
-        if (selected) {
-            u.nine((*u.skin)[Tex::RowSelected], x + 6, y + 6, w - 12, h - 12, 4, 4, 4, 4, 110,
-                   Blend::Add);
-            u.c.rounded(u.sp.r(x - 3, y - 3, w + 6, h + 6), int(8 * u.sp.s), skin_color::gold,
-                        std::max(2, int(std::lround(2.5f * u.sp.s))));
-        } else if (u.hovered(key))
-            u.nine((*u.skin)[Tex::RowHover], x + 6, y + 6, w - 12, h - 12, 4, 4, 4, 4, 255,
-                   Blend::Add);
-    } else {
-        u.c.rounded(box, int(14 * u.sp.s),
-                    selected         ? rgbf(1, 1, 1, 0.10f)
-                    : u.hovered(key) ? rgbf(1, 1, 1, 0.07f)
-                                     : alpha(theme::ink, 0.78f));
-        u.c.rounded(box, int(14 * u.sp.s),
-                    selected ? alpha(theme::accent(e.spec.accent), 0.85f) : theme::stroke,
-                    std::max(1, int(std::lround((selected ? 1.5f : 0.6f) * u.sp.s))));
-    }
-    // The splash: the top part of the card.
-    const float art_h = std::max(48.0f, h * 0.46f);
-    const float ax = x + p, ay = y + p, aw = w - 2 * p, ah = art_h - p;
-    if (u.skin) {
-        const Rect r = u.sp.r(ax, ay, aw, ah);
-        u.c.fill(r, rgb(0x120a05));
-        if (e.art)
-            u.cover(*e.art, u.sp.r(ax + 4, ay + 4, aw - 8, ah - 8), 0,
-                    e.state.kind == GameState::NotFound ? 150 : 255);
-        else
-            placeholder(u.c, u.sp.r(ax + 4, ay + 4, aw - 8, ah - 8), theme::accent(e.spec.accent));
-        u.nine((*u.skin)[Tex::DarkBox], ax, ay, aw, ah, 6, 6, 6, 6, 255, Blend::Over, false);
-    } else {
-        const Rect r = u.sp.r(ax, ay, aw, ah);
-        u.c.image(rounded_picture(u, e, r, 9, false), r,
-                  e.state.kind == GameState::NotFound ? 150 : 255);
-    }
+    if (selected)
+        u.c.rounded(u.sp.r(x - 4, y - 4, w + 8, h + 8), int(8 * u.sp.s), sq_color::ring,
+                    std::max(2, int(std::lround(2 * u.sp.s))));
+    sq_sheet(u, "card", x, y, w, h);
+    if (u.hovered(key) && !selected)
+        u.c.rounded(u.sp.r(x + 4, y + 4, w - 8, h - 8), int(6 * u.sp.s),
+                    rgbf(1, 0.95f, 0.8f, 0.06f));
+    const float ix = x + kSheetL - 4, iw = w - kSheetL - kSheetR + 6;
+    // The splash, in the quest name's frame.
+    const float art_h = std::clamp(h * 0.44f, 56.0f, 120.0f);
+    const float ay = y + kSheetT - 6;
+    const Rect art = u.sp.r(ix + 3, ay + 3, iw - 6, art_h - 6);
+    const int dim = e.state.kind == GameState::NotFound ? 150 : 255;
+    if (e.art)
+        u.cover(*e.art, art, 0.3f, dim);
+    else
+        placeholder(u.c, art, theme::accent(e.spec.accent));
+    if (u.skin && u.skin->has(Tex::Frame))
+        sq_nine(u, (*u.skin)[Tex::Frame], u.sp.r(ix, ay, iw, art_h), 12, 12, 12, 12, 0.5f, false);
+    else
+        u.c.rounded(u.sp.r(ix, ay, iw, art_h), int(3 * u.sp.s), sq_color::rim,
+                    std::max(2, int(3 * u.sp.s)));
     // The title in up to two lines (a size smaller where it needs three),
     // the state at the foot.
-    const auto status = sq_status(u, e);
-    const Style sst{u.skin ? Face::Label : Face::Sans, 13, status.second};
-    const float foot = y + h - p - u.line(sst);
-    const float tw = w - 2 * p;
-    Style title =
-        u.skin ? Style{Face::Menu, 19, skin_color::navy} : Style{Face::SerifBold, 16, theme::text};
-    std::vector<std::string> tl = u.wrap(e.spec.title.text(), title, tw);
-    const float room = foot - 4 - (y + art_h + 6);
-    while (title.size > 13 && (tl.size() > 2 || u.height(tl.size(), title) > room)) {
+    const auto status = sq_status(e);
+    const Style sst = sq_text(13, status.second);
+    const float foot = y + h - kSheetB + 2 - u.line(sst);
+    const float ty = ay + art_h + 6;
+    Style title = sq_title(19);
+    std::vector<std::string> tl = u.wrap(e.spec.title.text(), title, iw);
+    const float room = foot - 4 - ty;
+    while (title.size > 14 && (tl.size() > 2 || u.height(tl.size(), title) > room)) {
         title.size -= 1;
-        tl = u.wrap(e.spec.title.text(), title, tw);
+        tl = u.wrap(e.spec.title.text(), title, iw);
     }
+    const size_t whole = tl.size();
     while (!tl.empty() && u.height(tl.size(), title) > room)
         tl.pop_back();
-    if (tl.size() < u.wrap(e.spec.title.text(), title, tw).size() && !tl.empty())
-        tl.back() = u.fit(tl.back() + "…", title, tw);
-    u.lines(x + p, y + art_h + 6, tw, tl, title);
-    const Rect dot = u.sp.r(x + p, foot + (u.line(sst) - 8) / 2, 8, 8);
+    if (tl.size() < whole && !tl.empty())
+        tl.back() = u.fit(tl.back() + "…", title, iw);
+    u.lines(ix, ty, iw, tl, title);
+    const Rect dot = u.sp.r(ix, foot + (u.line(sst) - 8) / 2, 8, 8);
     u.c.rounded(dot, dot.h / 2, status.second);
-    u.say(x + p + 14, foot, u.fit(status.first, sst, tw - 14), sst);
+    u.say(ix + 14, foot, u.fit(status.first, sst, iw - 14), sst);
     const std::string id = e.spec.id;
     u.hit(x, y, w, h, key, [&m, id] { m.select(id); });
 }
 
 // The selected game's panel: its title and version, where it is (or what to
 // do), its blurb where there is room, Play and the folder buttons at its foot.
-void sq_details(Ui &u, const Entry &e, float x, float y, float w, float h) {
+// Its natural height for `draw` false.
+float sq_details(Ui &u, const Entry &e, float x, float y, float w, float h, bool draw,
+                 bool with_blurb = true) {
     Model &m = u.m;
-    sq_panel(u, "details", x, y, w, h);
-    const float p = sq_pad(u), ix = x + p, iw = w - 2 * p;
-    const SqInk ink = sq_ink(u);
-    // The buttons first: what is left above them holds the words.
+    const float ix = x + kSheetL + 2, iw = w - kSheetL - kSheetR - 4;
+    std::string meta;
+    if (!e.spec.version.empty())
+        meta = t("version") + " " + e.spec.version;
+    const Style ms = sq_text(13, sq_color::muted);
+    const float mw = meta.empty() ? 0 : u.width(meta, ms) + 12;
+    const Style title = u.shrink(e.spec.title.text(), sq_title(24), iw - mw, 0.72f);
+    const StatusInfo info = status_info(e);
+    const Style where =
+        e.can_play() ? Style{Face::Mono, 12.5f, sq_color::soft} : sq_text(14, sq_color::soft);
+    const Style blurb = sq_text(15, sq_color::cream);
+    std::vector<std::string> wl =
+        e.can_play() ? std::vector<std::string>{u.fit(info.detail, where, iw, Cut::Middle)}
+                     : u.wrap(info.detail, where, iw);
+    const std::vector<std::string> bl =
+        e.can_play() ? u.wrap(e.spec.blurb.text(), blurb, iw) : std::vector<std::string>{};
+    const float head = kSheetT - 4 + u.line(title) + 4;
+    const float foot = 12 + kMain + kSheetB - 4;
+    if (!draw) {
+        // Room for the place (two lines at most) and the blurb.
+        float natural = head + u.height(std::min<size_t>(wl.size(), 2), where) + foot;
+        if (!bl.empty() && with_blurb)
+            natural += 8 + u.height(bl.size(), blurb);
+        return natural;
+    }
+    sq_sheet(u, "details", x, y, w, h);
+    float cy = y + kSheetT - 4;
+    u.say(ix, cy, u.fit(e.spec.title.text(), title, iw - mw), title);
+    if (!meta.empty())
+        u.say(ix, cy + ascent(u.font(title)) / u.sp.s - ascent(u.font(ms)) / u.sp.s, meta, ms, iw,
+              1);
+    cy += u.line(title) + 4;
+    const float bottom = y + h - foot + 4;
+    auto paragraph = [&](std::vector<std::string> ls, const Style &st) {
+        size_t fit = 0;
+        while (fit < ls.size() && cy + u.height(fit + 1, st) <= bottom)
+            ++fit;
+        if (fit == 0)
+            return;
+        if (fit < ls.size()) {
+            ls.resize(fit);
+            ls.back() = u.fit(ls.back() + "…", st, iw);
+        }
+        u.lines(ix, cy, iw, ls, st);
+        cy += u.height(ls.size(), st) + 8;
+    };
+    paragraph(wl, where);
+    if (!bl.empty() && cy + u.height(bl.size(), blurb) <= bottom)
+        paragraph(bl, blurb);
+    // Play, half as wide again as each of the others; the folder buttons.
     std::string primary;
     std::function<void()> act;
     bool enabled = true;
@@ -2335,65 +2509,22 @@ void sq_details(Ui &u, const Entry &e, float x, float y, float w, float h) {
     std::vector<Secondary> more = {{t("chooseFolder"), "folder", [&m] { m.pick_folder(); }}};
     if (!m.profile_dir().empty() && Model::can_reveal())
         more.push_back({t("saves"), "saves", [&m] { m.reveal_saves(); }});
-    // Play half as wide again as each of the others.
-    const float by = y + h - p - kMain;
+    const float by = y + h - kSheetB + 4 - kMain;
     const float unit = (iw - 10 * float(more.size())) / (1.5f + float(more.size()));
-    sq_main_button(u, ix, by, 1.5f * unit, primary, "primary", act, enabled);
+    sq_button(u, ix, by, 1.5f * unit, kMain, primary, "primary", act, true, enabled);
     if (enabled)
         u.v.default_action_ = act;
     float bx = ix + 1.5f * unit + 10;
     for (const Secondary &s : more) {
-        sq_button(u, bx, by + (kMain - kTouch) / 2, unit, s.label, s.key, s.action);
+        sq_button(u, bx, by + (kMain - kTouch) / 2, unit, kTouch, s.label, s.key, s.action, false);
         bx += unit + 10;
     }
-    // The words, top down, as far as they fit.
-    const float bottom = by - 8;
-    float cy = y + p - (u.skin ? 4 : 0);
-    std::string meta;
-    if (!e.spec.version.empty())
-        meta = t("version") + " " + e.spec.version;
-    const Style ms{u.skin ? Face::Label : Face::Sans, 13, ink.muted};
-    const float mw = meta.empty() ? 0 : u.width(meta, ms) + 12;
-    const Style title = u.shrink(e.spec.title.text(), sq_heading(u, 25), iw - mw, 0.72f);
-    u.say(ix, cy, u.fit(e.spec.title.text(), title, iw - mw), title);
-    if (!meta.empty())
-        u.say(ix, cy + ascent(u.font(title)) / u.sp.s - ascent(u.font(ms)) / u.sp.s, meta, ms, iw,
-              1);
-    cy += u.line(title) + 2;
-    auto paragraph = [&](const std::string &text, const Style &st, bool cut_middle) {
-        if (text.empty() || cy + u.line(st) > bottom)
-            return;
-        std::vector<std::string> ls =
-            cut_middle ? std::vector<std::string>{u.fit(text, st, iw, Cut::Middle)}
-                       : u.wrap(text, st, iw);
-        size_t fit = 0;
-        while (fit < ls.size() && cy + u.height(fit + 1, st) <= bottom)
-            ++fit;
-        if (fit < ls.size()) {
-            ls.resize(fit);
-            if (!ls.empty())
-                ls.back() = u.fit(ls.back() + "…", st, iw);
-        }
-        u.lines(ix, cy, iw, ls, st);
-        cy += u.height(ls.size(), st) + 6;
-    };
-    const StatusInfo info = status_info(e);
-    if (e.can_play()) {
-        paragraph(info.detail, Style{Face::Mono, 12.5f, ink.muted}, true);
-        // The blurb only whole.
-        const Style bs = sq_body(u, 15);
-        const auto ls = u.wrap(e.spec.blurb.text(), bs, iw);
-        if (!ls.empty() && cy + u.height(ls.size(), bs) <= bottom)
-            paragraph(e.spec.blurb.text(), bs, false);
-    } else {
-        paragraph(info.detail, sq_body(u, 14, true), false);
-    }
+    return h;
 }
 
 // The legal line under everything; its height.
 float sq_legal(Ui &u, float x, float y, float w, bool draw) {
-    const Style st = u.skin ? Style{Face::Label, 12, skin_color::legal, 0, false, 1, rgbf(0, 0, 0)}
-                            : Style{Face::Sans, 12, alpha(theme::faint, 0.9f), 0, false, 1};
+    const Style st = sq_text(12, sq_color::legal);
     std::string text = u.m.config().legal.empty() ? t("defaultLegal") : u.m.config().legal.text();
     if (const std::string v = version_text(); !v.empty())
         text += " · " + v;
@@ -2403,64 +2534,72 @@ float sq_legal(Ui &u, float x, float y, float w, bool draw) {
     return u.height(ls.size(), st);
 }
 
+// The window less its margins and the system's insets, no wider than
+// kMaxWidth: where a square screen's content goes.
+Box sq_area(const Ui &u) {
+    Box c = square_content(u.look.width, u.look.height, u.v.safe_);
+    if (c.w > kMaxWidth) {
+        c.x += (c.w - kMaxWidth) / 2;
+        c.w = kMaxWidth;
+    }
+    return c;
+}
+
 // The screen: the app's name, Settings and Install; the games' cards; the
-// selected one's panel; the legal line.
+// selected one's panel; the legal line; all of it centred top to bottom
+// with `kAir` at least over and under it.
 void square_main(Ui &u) {
     Model &m = u.m;
     View &v = u.v;
-    const Box c = square_content(u.look.width, u.look.height);
     v.scroll_max_ = 0; // nothing of it scrolls
-    float y = c.y;
-    // The game's logo (or the app's name) at the leading edge, the buttons
-    // at the trailing one.
-    const float buttons = 2 * kTouch + 8;
-    const Image *logo = u.skin && u.skin->has(Tex::Logo) ? &(*u.skin)[Tex::Logo] : nullptr;
-    if (logo && !logo->empty()) {
-        const float k = std::min((c.w - buttons - 16) / float(logo->w), 52.0f / float(logo->h));
-        const float lw = float(logo->w) * k, lh = float(logo->h) * k;
-        const Rect box = u.sp.r(c.x, y + (kTouch - lh) / 2, lw, lh);
-        u.cast("sqlogo", box, 6, 3, 0.6f, [&](Canvas &cv, Rect r) { cv.image(u.white(*logo), r); });
-        u.c.image(*logo, box);
-    } else {
-        // The app's name alone: its tagline would crowd the line under it.
-        const Style title{Face::SerifBold, 22, rgbf(0.95f, 0.82f, 0.55f), 2.5f, true};
-        u.say(c.x + 2, y + (kTouch - u.line(title)) / 2,
-              u.fit(u.m.title(), title, c.w - buttons - 16),
-              {Face::SerifBold, 22, title.color, 2.5f});
-    }
-    sq_icon_button(
-        u, c.x + c.w - kTouch, y, Glyph::Download, "menu:install", [&m] { install_start(m); },
-        false);
-    sq_icon_button(
-        u, c.x + c.w - 2 * kTouch - 8, y, Glyph::Gear, "menu:settings",
-        [&v] { v.settings_ = true; }, false);
+    const Box c = sq_area(u);
+    const Style name = sq_title(30);
+    const Style caps = sq_caps();
+    const float legal_h = sq_legal(u, 0, 0, c.w - 4, false);
+    const Entry *e = m.selected();
+    // The cards take what the panel leaves (160 to 210 points); the panel
+    // grows to show the blurb only where they still have their 210.
+    const float lean = e ? std::max(140.0f, sq_details(u, *e, 0, 0, c.w, 0, false, false)) : 0;
+    const float full = e ? std::max(lean, sq_details(u, *e, 0, 0, c.w, 0, false)) : 0;
+    const float others = kTouch + 10 + u.line(caps) + 8 + kGap + 10 + legal_h;
+    const float card_h = std::clamp(c.h - 2 * kAir - others - lean, 160.0f, 210.0f);
+    const float details_h = std::clamp(c.h - 2 * kAir - others - card_h, lean, full);
+    const float block = others + card_h + details_h;
+    float y = c.y + std::max(0.0f, (c.h - block) / 2);
+    // The app's name in gold, the buttons at the trailing edge.
+    u.say(c.x + 2, y + (kTouch - u.line(name)) / 2, u.fit(m.title(), name, c.w - 2 * kTouch - 24),
+          name);
+    sq_icon_button(u, c.x + c.w - kTouch, y, Glyph::Download, "menu:install",
+                   [&m] { install_start(m); });
+    sq_icon_button(u, c.x + c.w - 2 * kTouch - 8, y, Glyph::Gear, "menu:settings",
+                   [&v] { v.settings_ = true; });
     y += kTouch + 10;
-    const Style caps = sq_caption(u, true);
     u.say(c.x + 2, y, u.fit(t("chooseGame"), caps, c.w), caps);
     y += u.line(caps) + 8;
-    // The legal line at the foot; the cards and the panel share the rest.
-    const float legal_h = sq_legal(u, c.x + 2, 0, c.w - 4, false);
-    const float legal_y = c.y + c.h - legal_h;
-    const float room = legal_y - 10 - y - kGap;
-    const float card_h = std::clamp(room * 0.52f, 150.0f, 230.0f);
     const auto &entries = m.entries();
     const float cw = square_card_width(c.w, int(entries.size()));
     for (size_t i = 0; i < entries.size(); ++i)
         sq_card(u, entries[i], c.x + float(i) * (cw + kGap), y, cw, card_h);
     y += card_h + kGap;
-    if (const Entry *e = m.selected())
-        sq_details(u, *e, c.x, y, c.w, legal_y - 10 - y);
-    sq_legal(u, c.x + 2, legal_y, c.w - 4, true);
+    if (e)
+        sq_details(u, *e, c.x, y, c.w, details_h, true);
+    y += details_h + 10;
+    sq_legal(u, c.x + 2, y, c.w - 4, true);
+}
+
+// The box of a square dialog `natural` points tall (Look::square).
+Box sq_dialog(const Ui &u, float natural) {
+    return square_dialog(u.look.width, u.look.height, natural, u.v.safe_);
 }
 
 // The square settings: the sections at the leading edge, the selected one's
 // rows beside them (each a name over its choices), Done at the foot. With
-// `draw` false only measured: how far the rows scroll.
-float square_settings(Ui &u, const Box &b, bool draw) {
+// `draw` false only measured: how far the rows scroll, and in `natural` how
+// tall it would be with nothing scrolled.
+float square_settings(Ui &u, const Box &b, bool draw, float *natural = nullptr) {
     Model &m = u.m;
     View &v = u.v;
-    const float p = sq_pad(u), x = b.x + p, w = b.w - 2 * p;
-    const SqInk ink = sq_ink(u);
+    const float x = b.x + kSheetL + 4, w = b.w - kSheetL - kSheetR - 8;
     auto done = [&v] { v.settings_ = false, v.menu_ = false; };
     std::vector<std::pair<Section, std::string>> sections = {{Graphics, t("settingsGraphics")}};
     if (m.touch())
@@ -2470,8 +2609,8 @@ float square_settings(Ui &u, const Box &b, bool draw) {
     v.square_section_ = std::clamp(v.square_section_, 0, int(sections.size()) - 1);
     const Section section = sections[size_t(v.square_section_)].first;
     // The rows' column, between the head and the foot.
-    const float top = b.y + p + kTouch + 10, bottom = b.y + b.h - p - kMain - 10;
-    const float nav_w = std::min(132.0f, w * 0.3f);
+    const float top = b.y + kSheetT + kTouch + 10, bottom = b.y + b.h - kSheetB - kMain - 10;
+    const float nav_w = std::min(128.0f, w * 0.3f);
     const float lx = x + nav_w + kGap, lw = x + w - lx;
     const Rect clip = u.sp.r(lx - 4, top, lw + 8, bottom - top);
     // With GPU layers (View::Layers) the rows are drawn alone, into a
@@ -2479,7 +2618,7 @@ float square_settings(Ui &u, const Box &b, bool draw) {
     // (Part::Base).
     const bool rows_part = v.part_ == View::Part::Rows, base_part = v.part_ == View::Part::Base;
     if (draw && !rows_part)
-        sq_panel(u, "sqsettings", b.x, b.y, b.w, b.h, true);
+        sq_sheet(u, "sqsettings", b.x, b.y, b.w, b.h);
     if (draw && base_part) {
         v.rows_ox_ = u.sp.ox - float(clip.x);
         v.rows_oy_ = u.sp.oy - float(clip.y);
@@ -2497,22 +2636,22 @@ float square_settings(Ui &u, const Box &b, bool draw) {
     // them, as the rows' layer does on the GPU.
     const float scroll = std::round(v.modal_scroll_ * u.sp.s) / u.sp.s;
     float y = top - scroll;
-    const Style label = sq_label(u);
+    const Style label = sq_text(15, sq_color::cream, true);
     auto row = [&](const std::string &name, const std::vector<std::string> &choices, int chosen,
                    const std::string &key, const std::function<void(int)> &choose) {
         const auto ls = u.wrap(name, label, lw);
         if (draw_rows)
             u.lines(lx, y, lw, ls, label);
         y += u.height(ls.size(), label) + 6;
-        y += sq_segments(u, lx, y, lw, choices, chosen, key, choose, draw_rows) + 16;
+        y += sq_segments(u, lx, y, lw, choices, chosen, key, choose, draw_rows) + 14;
     };
-    // A name and its words, a button at the trailing edge.
+    // A name and its words, a khaki button at the trailing edge.
     auto action = [&](const std::string &name, const std::string &detail, const std::string &button,
                       const std::string &key, std::function<void()> act) {
-        const float bw = std::min(lw * 0.45f, sq_button_width(u, button));
+        const float bw = std::min(lw * 0.45f, sq_button_width(u, button, false));
         const float tw = lw - bw - 10;
-        const auto ls = u.wrap(name, label, tw);
-        const Style ds{Face::Mono, 12.5f, ink.muted};
+        const auto ls = name.empty() ? std::vector<std::string>{} : u.wrap(name, label, tw);
+        const Style ds{Face::Mono, 12.5f, sq_color::soft};
         const float th = u.height(ls.size(), label) + (detail.empty() ? 0 : 4 + u.line(ds));
         const float h = std::max(kTouch, th);
         if (draw_rows) {
@@ -2520,9 +2659,10 @@ float square_settings(Ui &u, const Box &b, bool draw) {
             if (!detail.empty())
                 u.say(lx, y + (h - th) / 2 + u.height(ls.size(), label) + 4,
                       u.fit(detail, ds, tw, Cut::Middle), ds);
-            sq_button(u, lx + lw - bw, y + (h - kTouch) / 2, bw, button, key, std::move(act));
+            sq_button(u, lx + lw - bw, y + (h - kTouch) / 2, bw, kTouch, button, key,
+                      std::move(act), false);
         }
-        y += h + 16;
+        y += h + 14;
     };
     for (const Row &r : setting_rows(m))
         if (r.section == section)
@@ -2561,8 +2701,12 @@ float square_settings(Ui &u, const Box &b, bool draw) {
         }
         y += float((items.size() + 1) / 2) * (kTouch + 8) + 8;
     }
-    const float scroll_max = std::max(0.0f, y + scroll - 16 - bottom);
+    const float scroll_max = std::max(0.0f, y + scroll - 14 - bottom);
     v.rows_end_ = y + scroll;
+    if (natural)
+        *natural = (top - b.y) +
+                   std::max(y + scroll - 14 - top, float(sections.size()) * (kSection + 8)) +
+                   (b.y + b.h - bottom);
     if (!draw)
         return scroll_max;
     u.c.reset_clip();
@@ -2572,9 +2716,8 @@ float square_settings(Ui &u, const Box &b, bool draw) {
     // A rule where the rows go on under the foot: over the rows, so a layer
     // of its own when they are one.
     const Rect rule = u.sp.r(lx, bottom - 18, lw, 18);
-    const std::vector<Stop> shade = {
-        {0, alpha(u.skin ? skin_color::brown : theme::ink, 0)},
-        {1, alpha(u.skin ? skin_color::brown : theme::ink, u.skin ? 0.18f : 0.9f)}};
+    const std::vector<Stop> shade = {{0, rgbf(0.1f, 0.09f, 0.08f, 0)},
+                                     {1, rgbf(0.1f, 0.09f, 0.08f, 0.6f)}};
     if (base_part) {
         v.layers_.rule_at = rule;
         v.make_layer(v.layers_.rule,
@@ -2596,36 +2739,65 @@ float square_settings(Ui &u, const Box &b, bool draw) {
             },
             16);
     }
-    sq_dialog_head(u, x, b.y + p, w, t("settings"), done);
-    const float dw = std::max(150.0f, sq_button_width(u, t("done")) + 20);
-    const Style note = sq_body(u, 13, true);
-    const auto nl = u.wrap(t("nextStart"), note, w - dw - 12);
-    const float fy = b.y + b.h - p - kMain;
-    u.lines(x, fy + (kMain - u.height(std::min<size_t>(nl.size(), 2), note)) / 2, w - dw - 12,
-            std::vector<std::string>(nl.begin(), nl.begin() + long(std::min<size_t>(nl.size(), 2))),
-            note);
-    sq_main_button(u, x + w - dw, fy, dw, t("done"), "done", done);
+    sq_dialog_head(u, x, b.y + kSheetT - 2, w, t("settings"), done);
+    const float dw = std::max(160.0f, sq_button_width(u, t("done"), true));
+    const Style note = sq_text(13, sq_color::note);
+    auto nl = u.wrap(t("nextStart"), note, w - dw - 12);
+    if (nl.size() > 2)
+        nl.resize(2);
+    const float fy = b.y + b.h - kSheetB + 2 - kMain;
+    u.lines(x, fy + (kMain - u.height(nl.size(), note)) / 2, w - dw - 12, nl, note);
+    sq_button(u, x + w - dw, fy, dw, kMain, t("done"), "done", done, true);
     v.default_action_ = done;
     v.cancel_action_ = done;
     return scroll_max;
 }
 
+// The square settings' box: as tall as its tallest section, so that it
+// keeps its size from one to the next; measured once per state (the GPU
+// layers' scroll frames must not measure).
+Box square_settings_box(Ui &u) {
+    View &v = u.v;
+    char key[200];
+    snprintf(key, sizeof key, "%dx%d %.3f %llu %p %.1f,%.1f,%.1f,%.1f", u.c.width(), u.c.height(),
+             double(u.sp.s), (unsigned long long)v.epoch_, static_cast<const void *>(u.skin),
+             double(v.safe_.l), double(v.safe_.t), double(v.safe_.r), double(v.safe_.b));
+    if (v.square_box_key_ == key)
+        return v.square_box_;
+    // Measuring moves what the rows' own pass reads: kept.
+    const int shown = v.square_section_;
+    const float top = v.rows_top_, end = v.rows_end_;
+    float natural = 0;
+    for (int i = 0; i < 4; ++i) {
+        float n = 0;
+        v.square_section_ = i;
+        square_settings(u, sq_dialog(u, u.look.height), false, &n);
+        natural = std::max(natural, n);
+    }
+    v.square_section_ = shown;
+    v.rows_top_ = top;
+    v.rows_end_ = end;
+    v.square_box_ = sq_dialog(u, natural);
+    v.square_box_key_ = key;
+    return v.square_box_;
+}
+
 // GOG.com's panel, square: the account and the files' language at the
-// leading edge, the games beside them, installer files at the foot. The
-// flat look's panel and buttons in either look, as the panel has them.
-// With `draw` false only measured: how far its columns scroll.
-float square_gog(Ui &u, const Box &b, bool draw) {
+// leading edge, the games beside them, installer files at the foot. With
+// `draw` false only measured: how far its columns scroll, and in `natural`
+// how tall it would be with nothing scrolled.
+float square_gog(Ui &u, const Box &b, bool draw, float *natural = nullptr) {
     Model &m = u.m;
     View &v = u.v;
-    const float p = 18, x = b.x + p, w = b.w - 2 * p;
-    const Color orange = rgbf(0.98f, 0.66f, 0.30f);
+    const float x = b.x + kSheetL + 4, w = b.w - kSheetL - kSheetR - 8;
+    const Color orange = rgb(0xf3a35a);
     auto close = [&m] { m.hide_gog(); };
-    const float top = b.y + p + kTouch + 10, bottom = b.y + b.h - p - kTouch - 10;
-    const float left_w = std::clamp(w * 0.38f, 168.0f, 220.0f);
+    const float top = b.y + kSheetT + kTouch + 10, bottom = b.y + b.h - kSheetB - kTouch - 8;
+    const float left_w = std::clamp(w * 0.38f, 160.0f, 210.0f);
     const float rx = x + left_w + 14, rw = x + w - rx;
-    const Rect clip = u.sp.r(b.x + 4, top, b.w - 8, bottom - top);
+    const Rect clip = u.sp.r(x - 4, top, w + 8, bottom - top);
     if (draw) {
-        sq_panel(u, "sqgog", b.x, b.y, b.w, b.h, true);
+        sq_sheet(u, "sqgog", b.x, b.y, b.w, b.h);
         u.c.set_clip(clip);
         u.hit_clip = clip;
     }
@@ -2636,59 +2808,56 @@ float square_gog(Ui &u, const Box &b, bool draw) {
     if (!account) {
         const std::string label = m.gog_busy() ? t("gogSigningIn") : t("gogSignIn");
         if (draw) {
-            gold_button(
-                u, x, ly, left_w, label, "gog:signin", [&m] { m.gog_sign_in(); }, !m.gog_busy(),
-                kMain);
+            sq_button(
+                u, x, ly, left_w, kMain, label, "gog:signin", [&m] { m.gog_sign_in(); }, true,
+                !m.gog_busy(), 20);
             if (!m.gog_busy())
                 v.default_action_ = [&m] { m.gog_sign_in(); };
         }
         ly += kMain + 12;
     } else {
-        const Style head{Face::SansBold, 14, rgbf(0.56f, 0.85f, 0.60f)};
-        const Style who{Face::Sans, 14, theme::text};
-        const std::string name = account->empty() ? "" : *account;
-        const float bh = 10 + u.line(head) + (name.empty() ? 0 : 2 + u.line(who)) + 8 + kTouch + 10;
+        const Style head = sq_text(14, sq_color::ready, true);
+        const Style who = sq_text(14, sq_color::cream);
+        const std::string name = *account;
+        const float bh = 12 + u.line(head) + (name.empty() ? 0 : 2 + u.line(who)) + 8 + kTouch + 12;
         if (draw) {
-            const Rect r = u.sp.r(x, ly, left_w, bh);
-            u.c.rounded(r, int(10 * u.sp.s), rgbf(1, 1, 1, 0.05f));
-            u.c.rounded(r, int(10 * u.sp.s), theme::stroke, 1);
-            float cy = ly + 10;
+            sq_field(u, u.sp.r(x, ly, left_w, bh));
+            float cy = ly + 12;
             u.say(x + 12, cy, u.fit(t("gogSignedIn"), head, left_w - 24), head);
             cy += u.line(head) + 2;
             if (!name.empty()) {
                 u.say(x + 12, cy, u.fit(name, who, left_w - 24), who);
                 cy += u.line(who);
             }
-            ghost_button(
-                u, x + 10, cy + 8, left_w - 20, t("gogSignOut"), "gog:signout",
-                [&m] { m.gog_sign_out(); }, kTouch, 15);
+            sq_button(
+                u, x + 10, cy + 8, left_w - 20, kTouch, t("gogSignOut"), "gog:signout",
+                [&m] { m.gog_sign_out(); }, false);
         }
-        ly += bh + 14;
-        const Style caps = sq_caption(Ui{u.v, u.c, u.m, u.density, u.sp, u.look, nullptr}, false);
+        ly += bh + 12;
+        const Style caps = sq_caps();
         if (draw)
             u.say(x + 2, ly, u.fit(t("gogGameLanguage"), caps, left_w), caps);
         ly += u.line(caps) + 8;
         for (const std::string &code : m.gog_languages()) {
-            std::string name2 = code;
+            std::string lname = code;
             for (const Language &l : languages())
                 if (l.code == code)
-                    name2 = l.name;
+                    lname = l.name;
             if (draw)
-                sq_option(u, x, ly, left_w, kTouch, name2, code == m.gog_language(),
+                sq_option(u, x, ly, left_w, kTouch, lname, code == m.gog_language(),
                           "gog:lang:" + code, [&m, code] { m.set_gog_language(code); });
             ly += kTouch + 6;
         }
     }
     // The trailing column: what the panel does, then each installer.
     float ry = y0;
-    const Style body{Face::Sans, 14.5f, theme::dim, 0, false, 3};
     auto paragraph = [&](const std::string &text, const Style &st) {
         const auto ls = u.wrap(text, st, rw);
         if (draw)
             u.lines(rx, ry, rw, ls, st);
-        ry += u.height(ls.size(), st) + 12;
+        ry += u.height(ls.size(), st) + 10;
     };
-    paragraph(t("gogIntro"), body);
+    paragraph(t("gogIntro"), sq_text(14, rgb(0xe2d8c4)));
     const auto &owned = m.gog_owned();
     for (const InstallerSpec &i : m.config().installers) {
         const std::string name = i.title.text().empty() ? i.folder : i.title.text();
@@ -2699,23 +2868,21 @@ float square_gog(Ui &u, const Box &b, bool draw) {
                                      : t("gogNotOwned");
         if (const int64_t size = m.gog_size(i.id); size > 0 && account)
             state += (state.empty() ? "" : " · ") + t("gogDownloadSize", {{"size", bytes(size)}});
-        const Style ns{Face::SerifBold, 17, theme::text};
-        const Style ss{Face::Sans, 13, has ? theme::gold : theme::faint};
+        const Style ns = sq_title(19, has || !account ? sq_color::gold : sq_color::cream);
+        const Style ss = sq_text(13, has ? sq_color::ready : sq_color::note);
         // The name and state over the button where the column is narrow.
-        const float dw = has ? gold_width(u, t("gogDownload")) : 0;
-        const bool beside = !has || rw - dw - 12 >= 150;
+        const float dw = has ? sq_button_width(u, t("gogDownload"), true) : 0;
+        const bool beside = !has || rw - dw - 24 >= 150;
         const float tw = beside ? rw - 24 - (has ? dw + 10 : 0) : rw - 24;
         const auto nl = u.wrap(name, ns, tw);
         const auto sl = state.empty() ? std::vector<std::string>{} : u.wrap(state, ss, tw);
-        const float th = u.height(nl.size(), ns) + (sl.empty() ? 0 : 3 + u.height(sl.size(), ss));
+        const float th = u.height(nl.size(), ns) + (sl.empty() ? 0 : 2 + u.height(sl.size(), ss));
         const float h = beside ? std::max(68.0f, th + 20) : th + 20 + kTouch + 10;
         if (draw) {
-            const Rect r = u.sp.r(rx, ry, rw, h);
-            u.c.rounded(r, int(10 * u.sp.s), rgbf(1, 1, 1, has ? 0.07f : 0.04f));
-            u.c.rounded(r, int(10 * u.sp.s), has ? alpha(theme::gold, 0.45f) : theme::stroke, 1);
+            sq_field(u, u.sp.r(rx, ry, rw, h));
             const float ty = beside ? ry + (h - th) / 2 : ry + 10;
             u.lines(rx + 12, ty, tw, nl, ns);
-            u.lines(rx + 12, ty + u.height(nl.size(), ns) + 3, tw, sl, ss);
+            u.lines(rx + 12, ty + u.height(nl.size(), ns) + 2, tw, sl, ss);
             if (has) {
                 const std::string id = i.id;
                 auto get = [&m, id] {
@@ -2725,34 +2892,37 @@ float square_gog(Ui &u, const Box &b, bool draw) {
                 };
                 const float bx = beside ? rx + rw - 10 - dw : rx + 10;
                 const float by = beside ? ry + (h - kTouch) / 2 : ry + h - 10 - kTouch;
-                gold_button(u, bx, by, beside ? dw : rw - 20, t("gogDownload"), "gog:get:" + id,
-                            get, true, kTouch);
+                sq_button(u, bx, by, beside ? dw : rw - 20, kTouch, t("gogDownload"),
+                          "gog:get:" + id, get, true);
             }
         }
         ry += h + 8;
     }
     if (!m.gog_error().empty())
-        paragraph(m.gog_error(), {Face::Sans, 14, orange, 0, false, 3});
+        paragraph(m.gog_error(), sq_text(14, orange));
     const float scroll_max = std::max(0.0f, std::max(ly, ry) + v.modal_scroll_ - 8 - bottom);
+    if (natural)
+        *natural =
+            (top - b.y) + (std::max(ly, ry) + v.modal_scroll_ - 8 - top) + (b.y + b.h - bottom);
     if (!draw)
         return scroll_max;
     u.c.reset_clip();
     u.hit_clip = {0, 0, 0, 0};
     if (scroll_max > v.modal_scroll_ + 1)
-        u.c.gradient(u.sp.r(b.x + 4, bottom - 18, b.w - 8, 18),
-                     {{0, alpha(theme::ink, 0)}, {1, alpha(theme::ink, 0.9f)}});
-    sq_dialog_head(u, x, b.y + p, w, t("gogTitle"), close);
+        u.c.gradient(u.sp.r(x, bottom - 18, w, 18),
+                     {{0, rgbf(0.1f, 0.09f, 0.08f, 0)}, {1, rgbf(0.1f, 0.09f, 0.08f, 0.6f)}});
+    sq_dialog_head(u, x, b.y + kSheetT - 2, w, t("gogTitle"), close);
     // Installer files instead, and Cancel.
-    const float fy = b.y + b.h - p - kTouch;
-    const float cw = std::max(110.0f, sq_button_width(u, t("cancel")));
-    ghost_button(
-        u, x, fy, w - cw - 10, t("gogUseInstallers"), "gog:files",
+    const float fy = b.y + b.h - kSheetB + 2 - kTouch;
+    const float cw = std::max(120.0f, sq_button_width(u, t("cancel"), false));
+    sq_button(
+        u, x, fy, w - cw - 10, kTouch, t("gogUseInstallers"), "gog:files",
         [&m] {
             m.hide_gog();
             m.pick_installer();
         },
-        kTouch, 15);
-    ghost_button(u, x + w - cw, fy, cw, t("cancel"), "gog:cancel", close, kTouch, 15);
+        false);
+    sq_button(u, x + w - cw, fy, cw, kTouch, t("cancel"), "gog:cancel", close, false);
     v.cancel_action_ = close;
     return scroll_max;
 }
@@ -2761,7 +2931,6 @@ float square_gog(Ui &u, const Box &b, bool draw) {
 void square_progress(Ui &u, const Progress &p) {
     Model &m = u.m;
     View &v = u.v;
-    const SqInk ink = sq_ink(u);
     // Its steps: the first one seen in this install (downloading or
     // unpacking), then the check against the manifest and the update.
     if (p.phase == Progress::Downloading || p.phase == Progress::Checking ||
@@ -2798,41 +2967,37 @@ void square_progress(Ui &u, const Progress &p) {
         headline = t("patching", {{"name", p.name}});
         break;
     }
-    const std::string caption = p.phase == Progress::Copying                 ? t("importTitle")
-                                : p.phase == Progress::Downloading           ? t("gogTitle")
-                                : v.progress_first_ == Progress::Downloading ? t("gogTitle")
-                                                                             : t("installTitle");
-    const Box c = square_content(u.look.width, u.look.height);
-    const float bw = std::min(640.0f, c.w);
-    const float pad = sq_pad(u), iw = bw - 2 * pad;
-    const Style caps = sq_caption(u, false);
-    const Style head = sq_heading(u, 27);
-    auto hl = u.wrap(headline, head, iw);
+    const bool gog = p.phase == Progress::Downloading || v.progress_first_ == Progress::Downloading;
+    const std::string caption = p.phase == Progress::Copying ? t("importTitle")
+                                : gog                        ? t("gogTitle")
+                                                             : t("installTitle");
+    const float iw0 = std::min(640.0f, sq_area(u).w) - kSheetL - kSheetR - 12;
+    const Style caps = sq_caps();
+    const Style head = sq_title(28);
+    auto hl = u.wrap(headline, head, iw0);
     if (hl.size() > 2) {
         hl.resize(2);
-        hl[1] = u.fit(hl[1] + "…", head, iw);
+        hl[1] = u.fit(hl[1] + "…", head, iw0);
     }
-    const Style pct{u.skin ? Face::Label : Face::SansBold, 15,
-                    u.skin ? skin_color::navy : theme::gold};
-    const Style counts{u.skin ? Face::Label : Face::Sans, 15, ink.muted};
-    const Style step{u.skin ? Face::Label : Face::Sans, 16, ink.text};
-    const Style mono{Face::Mono, 12, ink.muted};
-    const float natural = pad + u.line(caps) + 10 + u.height(hl.size(), head) + 16 + 26 + 8 +
-                          u.line(pct) + 16 + float(steps.size()) * 60 + 10 + u.line(mono) + 18 +
-                          kTouch + pad;
-    const Box b = square_dialog(u.look.width, u.look.height, natural);
-    sq_panel(u, "sqprogress", b.x, b.y, b.w, b.h, true);
-    const float x = b.x + pad;
-    float y = b.y + pad;
+    const Style pct = sq_text(15, sq_color::gold, true);
+    const Style counts = sq_text(15, sq_color::soft);
+    const Style mono{Face::Mono, 12, sq_color::note};
+    const float natural = kSheetT + 6 + u.line(caps) + 12 + u.height(hl.size(), head) + 16 + 26 +
+                          8 + u.line(pct) + 16 + float(steps.size()) * 60 + 6 + u.line(mono) + 16 +
+                          kTouch + kSheetB;
+    const Box b = sq_dialog(u, natural);
+    sq_sheet(u, "sqprogress", b.x, b.y, b.w, b.h);
+    const float x = b.x + kSheetL + 6, iw = b.w - kSheetL - kSheetR - 12;
+    float y = b.y + kSheetT + 4;
     u.say(x, y, u.fit(caption, caps, iw), caps);
-    y += u.line(caps) + 10;
+    y += u.line(caps) + 12;
     u.lines(x, y, iw, hl, head);
     y += u.height(hl.size(), head) + 16;
     // The bar, 26 points thick.
     const double f = std::clamp(p.fraction(), 0.0, 1.0);
     const Rect track = u.sp.r(x, y, iw, 26);
-    u.c.rounded(track, track.h / 2, u.skin ? rgb(0x15100c) : rgbf(1, 1, 1, 0.10f));
-    u.c.rounded(track, track.h / 2, u.skin ? alpha(skin_color::brown, 0.9f) : theme::stroke, 1);
+    u.c.rounded(track, track.h / 2, rgb(0x15100c));
+    u.c.rounded(track, track.h / 2, sq_color::rim, std::max(1, int(1.2f * u.sp.s)));
     if (f > 0)
         u.c.rounded({track.x + 2, track.y + 2,
                      std::max(track.h - 4, int(float(track.w - 4) * float(f))), track.h - 4},
@@ -2847,35 +3012,24 @@ void square_progress(Ui &u, const Progress &p) {
         amount = file_of(p.files_done, p.files_total) + " · " + amount;
     u.say(x + pw, y, u.fit(amount, counts, iw - pw), counts, iw - pw, 1);
     y += u.line(pct) + 16;
-    // The steps: done, under way, to come.
+    // The steps: done, under way (in a field), to come.
     const int at = int(std::find(steps.begin(), steps.end(), now) - steps.begin());
     for (int i = 0; i < int(steps.size()); ++i) {
         const bool current = i == at, done = i < at;
-        const Rect r = u.sp.r(x, y, iw, 52);
-        if (current) {
-            u.c.rounded(r, int(8 * u.sp.s),
-                        u.skin ? rgbf(0.10f, 0.08f, 0.06f, 0.10f) : rgbf(1, 1, 1, 0.07f));
-            u.c.rounded(r, int(8 * u.sp.s),
-                        u.skin ? alpha(skin_color::brown, 0.7f) : alpha(theme::gold, 0.4f), 1);
-        }
-        const Rect dot = u.sp.r(x + 14, y + 13, 26, 26);
-        const Color gold = u.skin ? rgb(0xb07a22) : theme::gold;
-        if (done) {
-            u.c.rounded(dot, dot.h / 2, gold);
-            sq_glyph(u, Glyph::Check, x + 14 + 3, y + 13 + 3, 20,
-                     u.skin ? skin_color::cream : theme::ink);
-        } else if (current) {
-            u.c.rounded(dot, dot.h / 2, gold, std::max(2, int(3 * u.sp.s)));
-            const Rect in = u.sp.r(x + 14 + 8, y + 13 + 8, 10, 10);
-            u.c.rounded(in, in.h / 2, gold);
-        } else {
-            u.c.rounded(dot, dot.h / 2, alpha(ink.muted, 0.6f), std::max(1, int(2 * u.sp.s)));
-        }
-        Style st = step;
-        if (!current && !done)
-            st.color = ink.muted;
         if (current)
-            st.face = u.skin ? Face::Label : Face::SansBold;
+            sq_field(u, u.sp.r(x, y, iw, 52));
+        const Rect dot = u.sp.r(x + 14, y + 13, 26, 26);
+        if (done) {
+            u.c.rounded(dot, dot.h / 2, rgb(0xc99a3e));
+            sq_glyph(u, Glyph::Check, x + 17, y + 16, 20, sq_color::dark);
+        } else if (current) {
+            u.c.rounded(dot, dot.h / 2, sq_color::gold, std::max(2, int(3 * u.sp.s)));
+            const Rect in = u.sp.r(x + 22, y + 21, 10, 10);
+            u.c.rounded(in, in.h / 2, sq_color::gold);
+        } else {
+            u.c.rounded(dot, dot.h / 2, alpha(sq_color::note, 0.7f), std::max(1, int(2 * u.sp.s)));
+        }
+        const Style st = sq_text(16, current || done ? sq_color::cream : sq_color::note, current);
         u.say(x + 54, y + (52 - u.line(st)) / 2, u.fit(t(phase_key(steps[size_t(i)])), st, iw - 64),
               st);
         y += 60;
@@ -2883,10 +3037,67 @@ void square_progress(Ui &u, const Progress &p) {
     y += 2;
     u.say(x, y, u.fit(p.current.empty() ? " " : p.current, mono, iw, Cut::Middle), mono);
     // Cancel at the foot.
-    const float cw = std::max(150.0f, sq_button_width(u, t("cancel")));
+    const float cw = std::max(150.0f, sq_button_width(u, t("cancel"), false));
     auto cancel = [&m] { m.cancel_import(); };
-    sq_button(u, x + iw - cw, b.y + b.h - pad - kTouch, cw, t("cancel"), "cancel", cancel);
+    sq_button(u, x + iw - cw, b.y + b.h - kSheetB + 2 - kTouch, cw, kTouch, t("cancel"), "cancel",
+              cancel, false);
     v.cancel_action_ = cancel;
+}
+
+// The model's notice, square: on the sheet, OK in gold.
+void square_alert(Ui &u, const std::string &text) {
+    Model &m = u.m;
+    u.c.fill({0, 0, u.c.width(), u.c.height()}, rgbf(0, 0, 0, 0.55f));
+    u.hit({0, 0, u.c.width(), u.c.height()}, "modal", nullptr);
+    const float iw0 = std::min(640.0f, sq_area(u).w) - kSheetL - kSheetR - 24;
+    const Style st = sq_text(16, sq_color::cream);
+    const auto ls = u.wrap(text, st, iw0);
+    const float natural = kSheetT + 8 + u.height(ls.size(), st) + 24 + kTouch + kSheetB;
+    const Box c = sq_area(u);
+    Box b = sq_dialog(u, natural);
+    // A notice is as tall as its words: not 60 % of the window.
+    b.h = std::min(b.h, natural);
+    b.y = c.y + (c.h - b.h) / 2;
+    sq_sheet(u, "sqalert", b.x, b.y, b.w, b.h);
+    const float x = b.x + kSheetL + 12, iw = b.w - kSheetL - kSheetR - 24;
+    u.c.set_clip(u.sp.r(b.x, b.y, b.w, b.h));
+    u.lines(x, b.y + kSheetT + 8, iw, ls, st);
+    u.c.reset_clip();
+    auto ok = [&m] { m.clear_notice(); };
+    const float bw = 150;
+    sq_button(u, b.x + (b.w - bw) / 2, b.y + b.h - kSheetB + 2 - kTouch, bw, kTouch, t("ok"), "ok",
+              ok, true, true, 20);
+    u.v.default_action_ = ok;
+    u.v.cancel_action_ = ok;
+}
+
+// Play was pressed: the game takes a moment to come up, and the frame says
+// so till then, over the screen dimmed (the last the launcher shows).
+void starting_overlay(Ui &u, const std::string &name) {
+    const float W = u.look.width, H = u.look.height;
+    u.c.fill({0, 0, u.c.width(), u.c.height()}, rgbf(0, 0, 0, 0.6f));
+    const std::string text = t("launching", {{"name", name}});
+    const bool sheet = u.look.square, parchment = !sheet && u.skin;
+    const Style st{Face::Menu, 26,
+                   parchment ? skin_color::navy
+                   : sheet   ? sq_color::gold
+                             : theme::text};
+    const float w = std::min(520.0f, W - 48);
+    auto ls = u.wrap(text, st, w - 64);
+    if (ls.size() > 3)
+        ls.resize(3);
+    const float h = u.height(ls.size(), st) + 72;
+    const float x = (W - w) / 2, y = (H - h) / 2;
+    if (sheet) {
+        sq_sheet(u, "starting", x, y, w, h);
+    } else if (parchment) {
+        u.nine((*u.skin)[Tex::Parchment], x, y, w, h, 22, 22, 22, 22);
+    } else {
+        const Rect r = u.sp.r(x, y, w, h);
+        u.c.rounded(r, int(16 * u.sp.s), alpha(theme::ink, 0.96f));
+        u.c.rounded(r, int(16 * u.sp.s), alpha(theme::gold, 0.6f), 1);
+    }
+    u.lines(x + 32, y + 36, w - 64, ls, st, 0.5f);
 }
 
 // What a drag over the window shows: where to let go and what happens.
@@ -2952,7 +3163,7 @@ bool View::make_layer(Layer &l, const std::string &key, int w, int h, bool bgra,
 // theirs, and each frame only the scroll and the hit regions moved.
 bool View::draw_layered(Canvas &canvas, float density) {
     if (!settings_ || !model_.has_scanned() || model_.importing() || model_.gog_shown() ||
-        !model_.notice().empty() || drag_ || menu_)
+        !model_.notice().empty() || drag_ || menu_ || !starting_.empty())
         return false;
     const float W = float(canvas.width()) / density, H = float(canvas.height()) / density;
     const std::shared_ptr<const Skin> skin = model_.skin();
@@ -2966,12 +3177,12 @@ bool View::draw_layered(Canvas &canvas, float density) {
          Space{0, 0, density * look.scale},
          look,
          look.skinned ? skin.get() : nullptr};
-    const Box b = square_dialog(W, H, H);
+    const Box b = square_settings_box(u);
     char rkey[256];
     snprintf(rkey, sizeof rkey, "%dx%d%s %.3f %llu %p %d %s|%s", canvas.width(), canvas.height(),
              canvas.bgra() ? "b" : "r", double(density), (unsigned long long)epoch_,
              static_cast<const void *>(skin.get()), square_section_, hover_.c_str(),
-             pressed_.c_str());
+             (pressed_ + "/" + flash_).c_str());
     // How far the rows scroll: measured once per state of theirs.
     if (rows_key_ != rkey) {
         const float keep = modal_scroll_;
@@ -3081,7 +3292,7 @@ void View::draw(Canvas &canvas, float density) {
                        : settings_ && !u.skin   ? "flatsettings"
                        : settings_              ? "settings"
                                                 : nullptr;
-    const bool brown = u.skin && (importing || (settings_ && !model_.gog_shown()));
+    const bool brown = u.skin && !look.square && (importing || (settings_ && !model_.gog_shown()));
     const Color dim = brown ? rgbf(0.063f, 0.031f, 0.012f, 0.62f) : rgbf(0, 0, 0, 0.55f);
     // The flat look's progress lays its own dim, but for a square window's.
     const bool dims = over && !(importing && !u.skin && !look.square);
@@ -3095,10 +3306,7 @@ void View::draw(Canvas &canvas, float density) {
                  double(scroll_));
     if (!over || underlay_key_ != key || !canvas.restore(underlay_)) {
         if (look.square) {
-            if (u.skin)
-                skin_backdrop(u, e);
-            else
-                flat_backdrop(u, e);
+            sq_slate(u);
             square_main(u);
         } else if (u.skin) {
             skin_backdrop(u, e);
@@ -3171,14 +3379,15 @@ void View::draw(Canvas &canvas, float density) {
         square_progress(u, *p);
     } else if (model_.gog_shown() && look.square) {
         settings_ = menu_ = false;
-        // The flat look's panel, as the GOG panel has in either look.
-        Ui flat{*this, canvas, model_, density, u.sp, look, nullptr};
-        const Box b = square_dialog(W, H, H);
-        square_scroll("sqgog", square_gog(flat, b, false));
+        // As tall as its columns, measured in the tallest box it may have.
+        float natural = 0;
+        square_gog(u, sq_dialog(u, H), false, &natural);
+        const Box b = sq_dialog(u, natural);
+        square_scroll("sqgog", square_gog(u, b, false));
         window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
-        square_gog(flat, b, true);
+        square_gog(u, b, true);
     } else if (settings_ && look.square) {
-        const Box b = square_dialog(W, H, H);
+        const Box b = square_settings_box(u);
         square_scroll("sqsettings", square_settings(u, b, false));
         window.hit({0, 0, canvas.width(), canvas.height()}, "modal", nullptr);
         square_settings(u, b, true);
@@ -3222,10 +3431,16 @@ void View::draw(Canvas &canvas, float density) {
     modal_scroll_max_ = scroll_max;
     if (scroll_max <= 0)
         modal_shown_.clear();
-    if (!model_.notice().empty())
-        alert(window, model_.notice());
+    if (!model_.notice().empty()) {
+        if (look.square)
+            square_alert(u, model_.notice());
+        else
+            alert(window, model_.notice());
+    }
     if (drag_ && !model_.importing())
         drop_overlay(window);
+    if (!starting_.empty())
+        starting_overlay(window, starting_);
 }
 
 const View::Region *View::at(float x, float y) const {
@@ -3266,8 +3481,18 @@ bool View::release(float x, float y) {
         // Copied: the action may redraw, which replaces the regions.
         const std::function<void()> action = r->action;
         changed();
+        flash_ = r->key;
+        flash_until_ = SDL_GetTicks() + 160;
         action();
     }
+    return true;
+}
+
+bool View::flash_over(uint64_t now) {
+    if (flash_.empty() || now < flash_until_)
+        return false;
+    flash_.clear();
+    changed(); // a screen kept under a dialog showed it pressed
     return true;
 }
 

@@ -58,6 +58,8 @@ struct Session {
     // Unattended runs (recomp_native_launcher_begin).
     std::string dump, dump_dir;
     bool autoplay = false, dumped = false, played = false, installed = false;
+    // Play was pressed; the frame saying the game starts has been shown.
+    bool starting = false, started_shown = false;
     double play_at = 0, cancel_at = 0, cancel_after = 0, dump_every = 5, next_dump = 0;
     // Frames are drawn whether or not anything changed until then.
     double redraw_until = 0, redraw_next = 0;
@@ -124,6 +126,12 @@ struct Session {
         // composes them; RECOMP_LAUNCHER_LAYERS=0 draws it all on the CPU.
         static const bool layers_off = env("RECOMP_LAUNCHER_LAYERS") == "0";
         view->layering_ = presenter.device != nullptr && !layers_off;
+        // What the system keeps clear (a camera's cutout), in the launcher's points.
+        if (SDL_Rect safe{}; SDL_GetWindowSafeArea(window, &safe) && safe.w > 0 && safe.h > 0) {
+            const float k = coords() / density();
+            view->safe_ = {float(safe.x) * k, float(safe.y) * k, float(w - safe.x - safe.w) * k,
+                           float(h - safe.y - safe.h) * k};
+        }
         view->draw(canvas, density());
         const double t1 = frame_log ? seconds() : 0;
         const View::Layers &l = view->layers_;
@@ -326,9 +334,15 @@ struct Session {
     // One turn: the events that came (waiting a little for them), what the
     // work handed back, the hooks' timers, and a frame when anything changed.
     void frame() {
+        // Play was pressed and the frame saying so is up: the game's turn.
+        if (starting && started_shown) {
+            result = 1;
+            return;
+        }
         SDL_Event e;
         const bool busy = model->importing() || model->scanning() || play_at > 0 || cancel_at > 0 ||
-                          !dump_dir.empty() || redraw_until > 0;
+                          !dump_dir.empty() || redraw_until > 0 || !view->flash_.empty() ||
+                          starting;
         if (SDL_WaitEventTimeout(&e, busy ? 50 : 250)) {
             do {
                 event(e);
@@ -376,8 +390,13 @@ struct Session {
             snprintf(name, sizeof name, "/launcher-%03d.png", ++dumps);
             snapshot(dump_dir + name);
         }
-        if (result == 0 && dirty)
+        // A pressed button's moment over: drawn as it is again.
+        if (view->flash_over(SDL_GetTicks()))
+            dirty = true;
+        if (result == 0 && dirty) {
             draw();
+            started_shown = starting;
+        }
     }
 };
 
@@ -433,7 +452,11 @@ extern "C" int recomp_native_launcher_begin(void *native_window, const char *con
         session->root = e.root;
         session->game = e.spec.id;
         session->module = e.spec.module;
-        session->result = 1;
+        // The game takes a moment to come up: a frame that says it is
+        // starting is shown first, and the next turn hands over.
+        session->view->starting_ = e.spec.title.text();
+        session->starting = true;
+        session->dirty = true;
     };
     model.on_quit = [session] { session->result = -1; };
     model.on_scanned = [session] { session->scanned(); };

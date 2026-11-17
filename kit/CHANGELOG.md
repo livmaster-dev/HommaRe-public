@@ -298,18 +298,33 @@
   instead of shrinking to fit its height: in a phone held sideways the
   settings were a narrow strip of small type. They shrink at most a tenth
   to spare a scroll, never below what the width allows.
+- The launcher's Play says it was pressed: the frame that hands over to the
+  game shows the button pressed and, over the screen dimmed, "Starting
+  <game>…" (a new text in all ten languages); the launcher shows it before
+  it lets the game start, which takes a few seconds to draw its first
+  frame. Before, a tap went straight to the game, the press never drawn,
+  and the launcher stood still meanwhile as if nothing had happened. Any
+  button let go of stays drawn pressed for 160 ms: a tap's press and
+  release come in one batch of events, before a frame could show them.
 - The launcher in a window about as wide as tall (0.85 to 1.2 wide a height,
   the shorter side 480 points or more: a foldable's opened screen) has a
-  layout of its own, at the window's own points, in either look: the games
-  as three cards, the selected one's panel under them with Play (56 points)
-  and the folder buttons (48); Settings nearly as big as the window, its
-  rows in sections (Graphics, Touch, Game, Language), each a name over a
-  segmented choice 44 points tall; GOG in two columns; an install's
-  progress with a thick bar and its steps. Laid out before at no less than
-  1200 x 760 and scaled down (or as a phone's column), it came out in small
-  print, the dialogs smaller still. Phones, tablets, desktop windows and
-  21:9 are drawn as before, pixel for pixel. The window's shape decides,
-  never the device.
+  layout of its own, at the window's own points, drawn as the game's menus
+  are on such a screen: the grey slate behind (a gradient, a grain tile and
+  a vignette, made in code), the ChangeProfile parchment sheet with its
+  slate middle, the khaki and gold buttons, the options' dark field, the
+  quest name's frame round the splash (five more textures read from the
+  install, optional; the skin's bake is redone once). The games are three
+  cards, the selected one's panel under them with Play (56 points) and the
+  folder buttons (48); Settings has sections (Graphics, Touch, Game,
+  Language), each row a name over a segmented choice 44 points tall; GOG
+  in two columns; an install's progress with a thick bar and its steps.
+  What is shown is centred with room over and under it, no wider than 680
+  points, the dialogs 640 and as tall as their tallest content (60 % of
+  the window at least), clear of the camera's cutout (the window's safe
+  area). Laid out before at no less than 1200 x 760 and scaled down (or as
+  a phone's column), it came out in small print, the dialogs smaller
+  still. Phones, tablets, desktop windows and 21:9 are drawn as before,
+  pixel for pixel. The window's shape decides, never the device.
 - The launcher with the game's look about four times faster a frame (on a
   Mac at an opened foldable's 2076x2075: 54 to 15 ms the main screen, 111 to
   25 ms the settings), each frame byte for byte the same: a picture drawn at

@@ -30,8 +30,11 @@ bool square_window(float width, float height);
 
 // The square layout's measures, in points (the design's dp).
 namespace square {
-// The window's margins and the space between panels.
-constexpr float kSide = 16, kTop = 12, kBottom = 14, kGap = 12;
+// The window's margins and the space between panels; `kAir` more at least
+// over and under what is shown, which is centred in the rest.
+constexpr float kSide = 16, kTop = 12, kBottom = 14, kGap = 12, kAir = 16;
+// What is shown is no wider than this, centred.
+constexpr float kMaxWidth = 680;
 // Anything pressed, and the main buttons.
 constexpr float kTouch = 48, kMain = 56;
 // A segmented choice's height, a settings section's button.
@@ -41,12 +44,16 @@ constexpr float kSegment = 44, kSection = 52;
 struct Box {
     float x = 0, y = 0, w = 0, h = 0;
 };
-// The window less its margins.
-Box square_content(float width, float height);
-// A dialog over the window: as wide as the window less 32 points (640 at
-// most), as tall as `natural` but no less than 60 % of the window and no
-// more than its margins leave; centred.
-Box square_dialog(float width, float height, float natural);
+// What the system keeps clear at each edge (a camera's cutout), in points.
+struct Insets {
+    float l = 0, t = 0, r = 0, b = 0;
+};
+// The window less its margins and the system's insets.
+Box square_content(float width, float height, Insets safe = {});
+// A dialog over the window: as wide as that less 32 points (640 at most),
+// as tall as `natural` but no less than 60 % of the window, and `kAir` clear
+// of the margins over and under it at least; centred.
+Box square_dialog(float width, float height, float natural, Insets safe = {});
 // The games' cards side by side across `width`: each one's width.
 float square_card_width(float width, int count);
 
