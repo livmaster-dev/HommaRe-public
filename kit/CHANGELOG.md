@@ -298,6 +298,18 @@
   instead of shrinking to fit its height: in a phone held sideways the
   settings were a narrow strip of small type. They shrink at most a tenth
   to spare a scroll, never below what the width allows.
+- The launcher in a window about as wide as tall (0.85 to 1.2 wide a height,
+  the shorter side 480 points or more: a foldable's opened screen) has a
+  layout of its own, at the window's own points, in either look: the games
+  as three cards, the selected one's panel under them with Play (56 points)
+  and the folder buttons (48); Settings nearly as big as the window, its
+  rows in sections (Graphics, Touch, Game, Language), each a name over a
+  segmented choice 44 points tall; GOG in two columns; an install's
+  progress with a thick bar and its steps. Laid out before at no less than
+  1200 x 760 and scaled down (or as a phone's column), it came out in small
+  print, the dialogs smaller still. Phones, tablets, desktop windows and
+  21:9 are drawn as before, pixel for pixel. The window's shape decides,
+  never the device.
 - The launcher with the game's look about four times faster a frame (on a
   Mac at an opened foldable's 2076x2075: 54 to 15 ms the main screen, 111 to
   25 ms the settings), each frame byte for byte the same: a picture drawn at

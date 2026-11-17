@@ -317,6 +317,30 @@
    "pl": "Gotowe",
    "zh-Hans": "完成"
   },
+  "settingsGraphics": {
+   "en": "Graphics",
+   "ru": "Графика",
+   "cs": "Grafika",
+   "de": "Grafik",
+   "es": "Gráficos",
+   "fr": "Graphismes",
+   "it": "Grafica",
+   "hu": "Grafika",
+   "pl": "Grafika",
+   "zh-Hans": "图形"
+  },
+  "settingsGame": {
+   "en": "Game",
+   "ru": "Игра",
+   "cs": "Hra",
+   "de": "Spiel",
+   "es": "Juego",
+   "fr": "Jeu",
+   "it": "Gioco",
+   "hu": "Játék",
+   "pl": "Gra",
+   "zh-Hans": "游戏"
+  },
   "languageLabel": {
    "en": "Language",
    "ru": "Язык",

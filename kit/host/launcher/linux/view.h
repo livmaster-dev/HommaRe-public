@@ -48,6 +48,10 @@ class View {
     // shrinking to a strip: how far, in the window's points, and which one.
     float modal_scroll_ = 0, modal_scroll_max_ = 0;
     std::string modal_shown_;
+    // A square window's settings: the section shown (Look::square). Its
+    // progress: the first step of the install under way, a Progress::Phase
+    // (-1 none yet).
+    int square_section_ = 0, progress_first_ = -1;
     // Under a dialog the screen does not change while the dialog scrolls:
     // drawn once with the dialog's dim, kept, and copied while its key holds.
     // The key takes `epoch_`, which anything that may change the screen
