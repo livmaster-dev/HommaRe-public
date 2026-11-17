@@ -1658,6 +1658,12 @@ struct HostPageState {
     uint8_t streak;       // frames in a row it was written (faulted or changed)
     uint8_t changed;      // a compare in it found a change this frame
     uint8_t equal;        // equal compares after a newer Lock since its last change
+    // A prewrite hint's page (d3d9_prewrite): left writable from then on. The
+    // game rewrites these (the skinned vertices' ring) frame after frame, and
+    // opening and closing them took ~250 mprotects a frame on a phone, each
+    // several microseconds. Their writes are hinted, and an open page is
+    // compared when a draw reads it, so nothing is missed.
+    uint8_t pinned;
 };
 static HostPageState *g_hps = nullptr; // per host page, like g_prot
 static uint32_t g_prot_frame_no = 1;
@@ -1782,7 +1788,7 @@ static void prot_frame() {
             st.changed = 0;
         }
     auto keep = [&](uint32_t p) {
-        return g_sticky_n > 0 && g_hps && g_hps[p].streak >= g_sticky_n;
+        return g_hps && (g_hps[p].pinned || (g_sticky_n > 0 && g_hps[p].streak >= g_sticky_n));
     };
     for (uint32_t p = 0; p < g_prot_pages;) {
         if (g_prot[p] || !prot_page_tracked(p)) {
@@ -2166,7 +2172,8 @@ static void gpu_sync_buffer_range_(ComObj *b, uint64_t lo, uint64_t hi) {
             if (open_page && reread && g_reclose_n > 0 && g_hps) {
                 const uint32_t h = (b->pixels + p - g_track_base) >> hp_shift;
                 HostPageState &st = g_hps[h];
-                if (++st.equal >= g_reclose_n && !(g_sticky_n > 0 && st.streak >= g_sticky_n)) {
+                if (++st.equal >= g_reclose_n && !st.pinned &&
+                    !(g_sticky_n > 0 && st.streak >= g_sticky_n)) {
                     // Every 4 KB page of it stays marked written, so the next
                     // draw that reads one compares it whole, once.
                     st.equal = 0;
@@ -3146,8 +3153,16 @@ extern "C" void d3d9_prewrite(uint32_t buffer, uint32_t offset, uint32_t bytes) 
         const uint32_t hp = host_page();
         uint32_t p = (lo - g_track_base) >> g_host_page_shift;
         const uint32_t e = std::min(((hi - 1 - g_track_base) >> g_host_page_shift) + 1, g_prot_pages);
+        static const bool pin = [] {
+            const char *v = recomp_env("D3D9_PREWRITE_PIN");
+            return !(v && v[0] == '0');
+        }();
         while (p < e) {
             if (!g_prot[p]) {
+                // Already open (pinned, or written this frame): written again.
+                if (pin && g_hps && g_hps[p].pinned)
+                    for (uint32_t k = 0; k < hp >> 12; ++k)
+                        g_track_pages[(p * hp >> 12) + k] = 1;
                 ++p;
                 continue;
             }
@@ -3155,8 +3170,10 @@ extern "C" void d3d9_prewrite(uint32_t buffer, uint32_t offset, uint32_t bytes) 
             while (q < e && g_prot[q]) {
                 for (uint32_t k = 0; k < hp >> 12; ++k)
                     g_track_pages[(q * hp >> 12) + k] = 1;
-                if (g_hps)
+                if (g_hps) {
                     g_hps[q].open_frame = g_prot_frame_no;
+                    g_hps[q].pinned = pin;
+                }
                 ++q;
             }
             prot_set(g_track_base + p * hp, (q - p) * hp, false);

@@ -376,6 +376,12 @@
   levels of the CPU's own frame. Rows scroll by whole pixels in both;
   nothing is hovered while a finger scrolls; RECOMP_LAUNCHER_LAYERS=0 turns
   the layers off. A canvas resized to its own size keeps its pixels.
+- D3D9 page protection: a prewrite hint's pages (the skinned vertices' ring
+  the game rewrites frame after frame) are pinned writable, neither closed at
+  Present nor by a reclose; their writes are hinted and an open page is
+  compared when a draw reads it. On a phone with 4 KiB pages opening and
+  closing them took ~250 mprotects a frame (~9% of the game thread in a
+  battle on a Pixel Fold). RECOMP_D3D9_PREWRITE_PIN=0 turns it off.
 
 ## Guest threads get the stack they ask for
 
