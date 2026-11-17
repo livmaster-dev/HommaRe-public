@@ -322,6 +322,14 @@
   frames drawn for ten seconds after coming back to the foreground are four
   a second, not twenty: each one is drawn on the CPU, and a phone's touches
   waited behind them.
+- A touch device's game draws at the screen's size in the player's own
+  profile too: the screen's `gfx_resolution` goes in each
+  `Documents/My Games/.../Profiles/<player>/user*.cfg` as in the install's
+  default profile. A resolution saved there on a foldable's other screen is
+  not among the modes this one offers; the game fell back to 1024x768 and
+  saved that for good (a Pixel Fold's opened screen showed a 4:3 picture,
+  soft, between wide bars). RECOMP_LAUNCHER_FRAME_LOG=1 logs each launcher
+  frame's draw and show times.
 
 ## Guest threads get the stack they ask for
 
