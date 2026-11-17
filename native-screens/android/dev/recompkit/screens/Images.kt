@@ -1,14 +1,12 @@
 // Images.kt - the game's pictures in the views (GameArt.swift's GameImage,
 // GameBanner and GameBackdrop, Theme.swift's MapPreview): read off the main
-// thread, nothing (or a dim plate) until then or where the install lacks it;
-// and SlateBackdrop, the front-end screens' gray stone.
+// thread, nothing (or a dim plate) until then or where the install lacks it.
 package dev.recompkit.screens
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,14 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageShader
-import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -37,7 +27,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.hypot
 
 /** A picture by reference, loaded in the background. */
 @Composable
@@ -78,44 +67,6 @@ fun GameBackdrop(ref: String?, modifier: Modifier = Modifier) {
         if (image != null)
             Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
-}
-
-/**
- * The front-end screens' backdrop: gray slate in place of the game's art
- * (stretched to whatever shape the window has). Nothing in it is scaled to
- * the window, so it looks the same from 4:3 to 21:9 and on a nearly square
- * folding screen: a vertical gradient, the grain tile repeated at one pixel
- * per screen pixel, and a round vignette (centre at half the width and 40 %
- * of the height, out to the farthest corner). Drawn once per size, in a
- * layer of its own: neither the game's frames under it nor the panels over
- * it make it draw again.
- */
-@Composable
-fun SlateBackdrop(modifier: Modifier = Modifier) {
-    Spacer(modifier.fillMaxSize().graphicsLayer().drawWithCache {
-        val base = Brush.verticalGradient(0f to Slate.top, 0.5f to Slate.middle, 1f to Slate.bottom)
-        val grain = Theme.grain?.let { ShaderBrush(ImageShader(it, TileMode.Repeated, TileMode.Repeated)) }
-        val centre = Offset(size.width / 2, size.height * 0.4f)
-        val radius = hypot(maxOf(centre.x, size.width - centre.x), maxOf(centre.y, size.height - centre.y))
-        val vignette = if (radius > 0f)
-            Brush.radialGradient(0.45f to Slate.shade.copy(alpha = 0f), 1f to Slate.shade.copy(alpha = 0.6f),
-                                 center = centre, radius = radius)
-        else null
-        onDrawBehind {
-            drawRect(base)
-            if (grain != null)
-                drawRect(grain)
-            if (vignette != null)
-                drawRect(vignette)
-        }
-    })
-}
-
-private object Slate {
-    val top = Color(0xFF3A3D41)
-    val middle = Color(0xFF2B2D30)
-    val bottom = Color(0xFF1C1D20)
-    val shade = Color(0xFF08090A)
 }
 
 /** The map's picture when the game gave one (in the paks, or a PNG it wrote), else a plate; in the game's frame. */

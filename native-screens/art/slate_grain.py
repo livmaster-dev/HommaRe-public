@@ -1,6 +1,7 @@
 # native-screens/art/slate_grain.py - the seamless grain tile of the menus'
-# gray slate backdrop (slate-grain-256.png; SlateBackdrop in
-# native-screens/android/.../Images.kt), our own: no game data in it.
+# gray slate, the panels' middle (slate-grain-256.png; Slate in
+# native-screens/android/.../Theme.kt, SlateFill in GameKit.swift), our own:
+# no game data in it.
 # RGBA: light specks (white, low alpha) and dark mottling (black, low alpha),
 # blended with plain alpha over a gradient, so any canvas can draw it.
 #   python3 -I slate_grain.py slate-grain-256.png 256   (seeded: the same bytes)
