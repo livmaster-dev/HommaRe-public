@@ -112,6 +112,15 @@ static bool build_swapchain(VulkanDevice &d, VulkanDevice::Chain &c, int width, 
     c.swapchain = fresh;
     c.width = int(extent.width);
     c.height = int(extent.height);
+    // How often the swapchain is made, and the surface's transform: a chain
+    // made again every frame shows here (logged at 1, 2, 4, 8, ... times).
+    static uint64_t builds = 0;
+    ++builds;
+    if ((builds & (builds - 1)) == 0 || caps.currentTransform != c.transform)
+        fprintf(stderr, "gpu/vulkan: swapchain %ux%u made (%llu so far), surface transform 0x%x\n",
+                extent.width, extent.height, (unsigned long long)builds,
+                unsigned(caps.currentTransform));
+    c.transform = caps.currentTransform;
     uint32_t n = 0;
     vkGetSwapchainImagesKHR(d.device_, fresh, &n, nullptr);
     c.images.resize(n);
@@ -139,6 +148,21 @@ static bool build_swapchain(VulkanDevice &d, VulkanDevice::Chain &c, int width, 
     }
     c.needs_recreate = false;
     return true;
+}
+
+// VK_SUBOPTIMAL_KHR that only says the surface is rotated against the
+// swapchain (Android, a landscape app on a portrait-native screen: reported
+// on every present since Android 10). The compositor rotates the picture; a
+// new swapchain made with the same identity transform would be just as
+// suboptimal, and making one each frame idled the queue each frame. A
+// changed size still counts (Android reports that as out of date as a rule).
+static bool rotated_only(const VulkanDevice::Chain &c) {
+#ifdef __ANDROID__
+    return c.transform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#else
+    (void)c;
+    return false;
+#endif
 }
 
 // The window's system surface went away and came back (Android destroys an
@@ -268,7 +292,7 @@ Texture VulkanDevice::acquire(Swapchain s) {
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
         return {};
-    if (r == VK_SUBOPTIMAL_KHR)
+    if (r == VK_SUBOPTIMAL_KHR && !rotated_only(c))
         c.needs_recreate = true;
     ++c.next_acquire;
     TextureDesc desc{c.width, c.height, format_of(c.format), UsageRenderTarget, 1};
@@ -434,7 +458,7 @@ void VulkanDevice::queue_present(Cmd &c) { // queue_mutex_ held; called by commi
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
         std::lock_guard lock(mutex_);
         auto it = swapchains_.find(c.present_swapchain);
-        if (it != swapchains_.end()) {
+        if (it != swapchains_.end() && (r != VK_SUBOPTIMAL_KHR || !rotated_only(*it->second))) {
             it->second->needs_recreate = true;
             it->second->surface_lost |= r == VK_ERROR_SURFACE_LOST_KHR;
         }

@@ -201,6 +201,12 @@ class VulkanDevice final : public Device {
         std::unordered_map<uint64_t, uint32_t> acquired; // texture id -> image index
         std::unordered_map<uint64_t, VkSemaphore> acquired_wait;
         bool needs_recreate = false;
+        // The surface's transform when the swapchain was made. Android reports
+        // VK_SUBOPTIMAL_KHR on every present while it is not the identity the
+        // swapchain is made with (a landscape app on a portrait-native screen);
+        // the compositor rotates the picture, and making the swapchain again
+        // changes nothing, so that report alone is not taken as out of date.
+        VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
         // The window's system surface is gone (Android takes it while the app
         // is in the background or covered): the next acquire makes a new
         // VkSurfaceKHR over the window, once the window has one again.

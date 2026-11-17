@@ -330,6 +330,14 @@
   saved that for good (a Pixel Fold's opened screen showed a 4:3 picture,
   soft, between wide bars). RECOMP_LAUNCHER_FRAME_LOG=1 logs each launcher
   frame's draw and show times.
+- The launcher's canvas (`launcher_core`) is built at -O2, not -O1: its
+  per-pixel loops are vectorized only there (the settings 60 to 25 ms a frame
+  on a Mac at 2076x2075, the same pixels; a Pixel Fold drew them in 90 ms).
+- Vulkan on Android: a VK_SUBOPTIMAL_KHR that only says the surface is
+  rotated against the swapchain (a landscape app on a portrait-native screen,
+  reported on every present) no longer makes the swapchain again; the
+  compositor rotates the picture as before. Each new swapchain is logged with
+  the surface's transform (at 1, 2, 4, 8, ... of them).
 
 ## Guest threads get the stack they ask for
 
