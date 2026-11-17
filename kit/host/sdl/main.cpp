@@ -126,6 +126,14 @@ enum {
     WM_MOUSEWHEEL_ = 0x020a,
 };
 
+// An instrumented build's profile (RECOMP_PGO=generate): named and written
+// here, defined below outside the file's own namespace (pause_save in
+// platform_ui_desktop.cpp writes it too).
+extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
+extern "C" void __llvm_profile_set_filename(const char *) __attribute__((weak));
+void host_pgo_name(const std::string &data_root);
+void host_pgo_write();
+
 namespace {
 
 SDL_Window *g_window = nullptr;
@@ -3030,26 +3038,6 @@ void follow_screen() {
 // is named into the app's files (<files>/pgo/<pid>.profraw) and written as
 // the app goes to the background (platform_ui_desktop.cpp pause_save) and
 // every 30 seconds. Nothing in a plain build: the runtime is not there.
-extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
-extern "C" void __llvm_profile_set_filename(const char *) __attribute__((weak));
-void host_pgo_name(const std::string &data_root) {
-    if (!__llvm_profile_set_filename)
-        return;
-    static std::string name;
-    const std::string dir = data_root + "/pgo";
-    os_mkdir(dir.c_str());
-    name = dir + "/base-%p.profraw";
-    __llvm_profile_set_filename(name.c_str());
-    fprintf(stderr, "[pgo] profile to %s\n", name.c_str());
-}
-void host_pgo_write() {
-    if (!__llvm_profile_write_file)
-        return;
-    const int r = __llvm_profile_write_file();
-    static int told;
-    if (told++ < 3)
-        fprintf(stderr, "[pgo] profile written (%d)\n", r);
-}
 static void pgo_tick() {
     if (!__llvm_profile_write_file)
         return;
@@ -4333,4 +4321,23 @@ extern "C" int host_display_screen_size(int *w, int *h) {
     // Never a portrait screen: the game's image goes above the controls.
     host_landscape_screen_size(sw, sh, w, h);
     return 1;
+}
+
+void host_pgo_name(const std::string &data_root) {
+    if (!__llvm_profile_set_filename)
+        return;
+    static std::string name;
+    const std::string dir = data_root + "/pgo";
+    os_mkdir(dir.c_str());
+    name = dir + "/base-%p.profraw";
+    __llvm_profile_set_filename(name.c_str());
+    fprintf(stderr, "[pgo] profile to %s\n", name.c_str());
+}
+void host_pgo_write() {
+    if (!__llvm_profile_write_file)
+        return;
+    const int r = __llvm_profile_write_file();
+    static int told;
+    if (told++ < 3)
+        fprintf(stderr, "[pgo] profile written (%d)\n", r);
 }
