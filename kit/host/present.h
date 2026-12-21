@@ -66,9 +66,9 @@ void host_present_point_to_guest(double drawable_w, double drawable_h, int guest
 // and published layout, the input gate (fed game-rectangle pixels by the
 // window host), the gesture mapper's edges and the on-screen controls' area.
 //
-// Landscape (dw >= dh): the whole drawable, which is where the presenter has
-// always composed; the compositor then places the guest image inside it as
-// before. Portrait (dh > dw, a phone held upright): full width, the guest's
+// Landscape, or near square (host_upright_screen says no): the whole drawable,
+// which is where the presenter has always composed; the compositor then places
+// the guest image inside it as before. A phone held upright: full width, the guest's
 // aspect kept, pinned `safe_top` pixels down, leaving the space below for the
 // controls. A portrait image too tall to fit below `safe_top` takes the
 // landscape rule. No guest mode yet (gw or gh <= 0): the whole drawable.

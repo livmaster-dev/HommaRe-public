@@ -77,8 +77,10 @@ public class RecompActivity extends SDLActivity {
         // so this is the fallback that keeps a tablet from ever showing a
         // frame in portrait. A desktop-class device (a Chromebook) gets a
         // window the player sizes, so nothing is locked there.
+        // A near-square screen is the exception (nearSquareScreen).
         if (!sDesktop && getResources().getConfiguration().smallestScreenWidthDp >= 600)
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
+            setRequestedOrientation(nearSquareScreen() ? ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                                                       : ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
         Logs.recordCrashes(this);
         unpackControlLayouts();
         File resources = getExternalFilesDir(null);
@@ -432,6 +434,55 @@ public class RecompActivity extends SDLActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus)
             hideSystemBars();
+    }
+
+    /**
+     * The inner screen of a foldable, close to square. Android does not turn
+     * such a screen for an app that asks for landscape: held with its longer
+     * side up (2076x2152) it cuts the app's window down to a square instead,
+     * with a black strip above and below. The game and the launcher lay
+     * themselves out on either shape, so there no orientation is asked for.
+     * window_presentation.h host_upright_screen draws the same line (6:5).
+     */
+    private boolean nearSquareScreen() {
+        int w, h;
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Rect b = getWindowManager().getMaximumWindowMetrics().getBounds();
+            w = b.width();
+            h = b.height();
+        } else {
+            android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+            getWindowManager().getDefaultDisplay().getRealMetrics(m);
+            w = m.widthPixels;
+            h = m.heightPixels;
+        }
+        return getResources().getConfiguration().smallestScreenWidthDp >= 600
+                && Math.max(w, h) * 5L <= Math.min(w, h) * 6L;
+    }
+
+    // What SDL last asked for, asked again when the device is folded or opened:
+    // SDL itself asks once, for the screen the window was made on.
+    private int mAskedW, mAskedH;
+    private boolean mAskedResizable;
+    private String mAskedHint;
+
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        mAskedW = w;
+        mAskedH = h;
+        mAskedResizable = resizable;
+        mAskedHint = hint;
+        if (!sDesktop && nearSquareScreen())
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+        else
+            super.setOrientationBis(w, h, resizable, hint);
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (mAskedHint != null)
+            setOrientationBis(mAskedW, mAskedH, mAskedResizable, mAskedHint);
     }
 
     /**

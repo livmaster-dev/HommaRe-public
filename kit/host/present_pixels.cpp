@@ -7,6 +7,7 @@
 // Linking MetalKit to do that would pull a view class into a run that must not
 // create one.
 #include "present.h"
+#include "window_presentation.h"
 #include "../dx/host_api.h"
 #include "../runtime/profile.h"
 
@@ -171,7 +172,7 @@ extern "C" struct HostFit host_present_fit(double dw, double dh, int gw, int gh)
 extern "C" struct HostGameRect host_present_game_rect(int dw, int dh, int gw, int gh,
                                                       int safe_top) {
     const HostGameRect whole = {0, 0, dw, dh};
-    if (dh <= dw || gw <= 0 || gh <= 0 || dw <= 0)
+    if (!host_upright_screen(dw, dh) || gw <= 0 || gh <= 0 || dw <= 0)
         return whole;
     const int top = safe_top > 0 ? safe_top : 0;
     const long h = lround(dw * gh / double(gw));

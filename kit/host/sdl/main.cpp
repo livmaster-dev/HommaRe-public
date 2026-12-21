@@ -2994,7 +2994,8 @@ void follow_screen() {
     const int w = g_fullscreen_w.load(), h = g_fullscreen_h.load();
     if (!allowed || !main_window || w <= 0 || h <= 0)
         return;
-    const int lw = std::max(w, h), lh = std::min(w, h);
+    int lw = 0, lh = 0;
+    host_landscape_screen_size(w, h, &lw, &lh);
     static int known_w = 0, known_h = 0, want_w = 0, want_h = 0;
     static uint64_t since = 0;
     if (!known_w) { // the screen the game started on
@@ -4318,7 +4319,7 @@ extern "C" int host_display_screen_size(int *w, int *h) {
     const int sw = g_screen_w.load(), sh = g_screen_h.load();
     if (!w || !h || sw <= 0 || sh <= 0)
         return 0;
-    // Never a portrait screen: the game's image goes above the controls.
+    // Never a phone's portrait screen: the game's image goes above the controls.
     host_landscape_screen_size(sw, sh, w, h);
     return 1;
 }

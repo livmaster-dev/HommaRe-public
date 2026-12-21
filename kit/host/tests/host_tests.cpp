@@ -10407,7 +10407,7 @@ static void test_game_rect_landscape_is_todays_placement() {
     const int drawables[][2] = {{1920, 1080}, {2560, 1440}, {1334, 750},  // 16:9
                                 {1024, 768},  {2048, 1536}, {800, 600},   // 4:3
                                 {2560, 1080}, {3440, 1440}, {2532, 1170}, // 21:9 and wider
-                                {1000, 1000}};                            // square is landscape
+                                {1000, 1000}, {2076, 2152}}; // square, a foldable a little taller
     const int games[][2] = {{640, 480}, {800, 600}, {3840, 2160}};
     for (const auto &d : drawables)
         for (const auto &g : games)
@@ -10521,6 +10521,17 @@ static void test_landscape_screen_size() {
     host_landscape_screen_size(1000, 1000, &w, &h);
     CHECK_EQ(w, 1000);
     CHECK_EQ(h, 1000);
+    // A foldable's inner screen, a little taller than wide, is taken as it is;
+    // turned, too. An upright 3:4 tablet still counts as upright.
+    host_landscape_screen_size(2076, 2152, &w, &h);
+    CHECK_EQ(w, 2076);
+    CHECK_EQ(h, 2152);
+    host_landscape_screen_size(2152, 2076, &w, &h);
+    CHECK_EQ(w, 2152);
+    CHECK_EQ(h, 2076);
+    host_landscape_screen_size(1536, 2048, &w, &h);
+    CHECK_EQ(w, 2048);
+    CHECK_EQ(h, 1536);
 }
 
 static void test_display_settings_bridge() {

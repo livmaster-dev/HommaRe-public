@@ -172,6 +172,13 @@
   start (`[ios] cfg_defaults` apply there too) and held in landscape on a large
   screen (`appCategory` game, which Android 16 still locks). The launcher is
   drawn at the display's density.
+- A foldable's inner screen is filled in either position. Android cuts the
+  window of an app that asks for landscape down to a square when such a screen
+  is held with its longer side up (2076x2152 → 2076x2075, a black strip above
+  and below), so on a near-square screen (up to 6:5) no orientation is asked
+  for, on every fold and unfold again, and `host_upright_screen` keeps the
+  host from taking it for a phone held upright: the game gets the screen as
+  it is and the presenter fills it. Phones and tablets stay as they were.
 - Install from GOG.com on Android, as the SwiftUI launcher does: the player
   signs in on GOG's own page (a web view), the account's games are
   downloaded from GOG Galaxy's CDN in the language picked, each chunk checked
