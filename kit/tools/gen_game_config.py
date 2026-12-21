@@ -56,10 +56,10 @@ def render_header(cfg):
     # [translate] write_track = "protect": the translated stores do not mark
     # the renderer's lazy buffers, so dx/d3d9.cpp has to catch them by page
     # protection (and must not fall back to store marking).
-    # The runtime half of [translate] fixed_guest_base; macOS only, as the
+    # The runtime half of [translate] fixed_guest_base; macOS and Android, as the
     # translated half (cmake/Translate.cmake).
     lines.append("#if defined(__APPLE__)\n#include <TargetConditionals.h>\n#endif")
-    lines.append("#if defined(__APPLE__) && TARGET_OS_OSX\n#define RECOMP_GAME_FIXED_GUEST_BASE %d\n#else\n"
+    lines.append("#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_OSX)\n#define RECOMP_GAME_FIXED_GUEST_BASE %d\n#else\n"
                  "#define RECOMP_GAME_FIXED_GUEST_BASE 0\n#endif"
                  % int(cfg["translate"].get("fixed_guest_base", False)))
     lines.append("#define RECOMP_GAME_WRITE_TRACK_PROTECT %d"
@@ -201,7 +201,7 @@ def render_cmake(cfg):
     # [translate] write_track = "protect": stores into the renderer's lazy
     # buffers are caught by page protection (dx/d3d9.cpp), so the translated
     # code drops the per-store tracking compare (runtime/x86.h recomp_track).
-    # [translate] fixed_guest_base: macOS maps the arena at a fixed address and
+    # [translate] fixed_guest_base: macOS and Android map the arena at a fixed address and
     # the translated code uses it as a constant (runtime/x86.h).
     # [translate] lean_calls: translated calls skip the profiler and
     # frame-watch checks (RECOMP_PROFILE / RECOMP_WATCH_FRAME need it off).

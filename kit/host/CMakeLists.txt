@@ -486,6 +486,10 @@ if(TARGET recomp_gen)
     # SDLActivity loads libmain.so from the APK's native library directory.
     set_target_properties(recomp_app PROPERTIES OUTPUT_NAME main)
     target_link_libraries(recomp_app PRIVATE log)
+    # libmain.so holds the translated game: without this every call between two
+    # translated functions goes through the procedure linkage table, as any
+    # exported function could be replaced from outside.
+    target_link_options(recomp_app PRIVATE -Wl,-Bsymbolic)
     # An instrumented translation (RECOMP_PGO=generate) needs the profile
     # runtime in the library; sdl/main.cpp names its file and writes it.
     if(RECOMP_PGO STREQUAL "generate")

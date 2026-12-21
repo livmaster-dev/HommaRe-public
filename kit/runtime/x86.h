@@ -64,6 +64,15 @@ double recomp_libm_pow(double x, double y);
 #define RECOMP_COLD_OUTLINE static inline
 #endif
 
+/* A symbol bound inside its own library: the translated code, position
+ * independent on Android, then addresses it directly instead of loading its
+ * address from the global offset table before every call. */
+#if defined(__ANDROID__)
+#define RECOMP_LOCAL __attribute__((visibility("hidden")))
+#else
+#define RECOMP_LOCAL
+#endif
+
 /* ---------------------------------------------------------------- memory */
 
 #ifndef GUEST_SIZE
@@ -80,14 +89,20 @@ double recomp_libm_pow(double x, double y);
 #endif
 
 extern uint8_t *g_mem;
-/* game.toml [translate] fixed_guest_base (macOS): the runtime maps the arena at
+/* game.toml [translate] fixed_guest_base (macOS, Android): the runtime maps the arena at
  * RECOMP_GUEST_FIXED_BASE, and the translated code - compiled with that define,
  * the runtime without it - addresses guest memory from the constant. Through
  * the pointer, every access reloaded g_mem first: a store through it may alias
  * the pointer itself, so the compiler cannot keep it in a register. */
 /* 1 TiB: macOS ignores a mapping hint below its own anonymous-mapping region
  * (0x7000000000 on arm64) and grants this one, far above anything it places. */
+#if defined(__ANDROID__)
+/* 128 GiB: Android on arm64 with 4 KiB pages has 39-bit addresses (512 GiB);
+ * its libraries, heaps and stacks sit at the top and ART's heap below 4 GiB. */
+#define RECOMP_FIXED_GUEST_ADDRESS 0x2000000000ull
+#else
 #define RECOMP_FIXED_GUEST_ADDRESS 0x10000000000ull
+#endif
 /* Native replacements compiled with the translation keep the pointer: some
  * test it for an arena that is not mapped yet (RECOMP_NO_FIXED_BASE). */
 #if defined(RECOMP_GUEST_FIXED_BASE) && RECOMP_GUEST_FIXED_BASE && !defined(RECOMP_NO_FIXED_BASE)
@@ -776,7 +791,7 @@ extern void (*const recomp_base_ptrs[])(X86 *c);
  * instead of trusting an environment variable read after the build. */
 extern void (*const recomp_raw_ptrs[])(X86 *c);
 extern RecompHookFn recomp_hook_ptrs[];
-extern uint8_t recomp_hooked[];
+extern RECOMP_LOCAL uint8_t recomp_hooked[];
 
 uint32_t recomp_override_count(void);
 uint64_t recomp_override_hash(void);
