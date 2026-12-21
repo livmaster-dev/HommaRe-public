@@ -6668,6 +6668,65 @@ static void test_newest_sealed_wins_and_oldest_drops() {
     CHECK(host_present_test_released(2));
     host_present_stop();
 }
+// Repeats are limited to one per pacing period, however often the worker wakes
+// (on Vulkan every GPU acknowledgement wakes it); sealed frames are not limited.
+static void test_repeat_limited_to_one_per_period() {
+    host_present_test_begin(false, false);
+    host_present_test_repeat_limit(1);
+    const double period = 1.0 / 60;
+    host_present_test_seal(1);
+    CHECK(host_present_test_window_wake(0));
+    host_present_test_command_done(1);
+    host_present_test_presented(1, 0.001);
+    CHECK_EQ(host_present_unique_completed(), 1u);
+    // Several wakes inside the period of frame 1's submission: nothing goes out.
+    for (double ts : {0.001, 0.005, 0.01, 0.9 * period - 0.0001})
+        CHECK(host_present_test_window_wake(ts, false, true));
+    CHECK_EQ(host_present_repeats(), 0u);
+    CHECK_EQ(host_present_test_in_flight(), 0u);
+    // One period after the submission the first repeat is allowed.
+    CHECK(host_present_test_window_wake(period, false, true));
+    CHECK_EQ(host_present_repeats(), 1u);
+    host_present_test_command_done(1);
+    host_present_test_presented(1, period + 0.001);
+    // Wakes within the new period produce no second repeat; the next period does.
+    for (double ts : {period + 0.002, period + 0.008, period + 0.012})
+        CHECK(host_present_test_window_wake(ts, false, true));
+    CHECK_EQ(host_present_repeats(), 1u);
+    // A newly sealed frame is taken at once, inside the period.
+    host_present_test_seal(2);
+    CHECK(host_present_test_window_wake(period + 0.013));
+    CHECK_EQ(host_present_test_in_flight(), 2u);
+    host_present_test_command_done(2);
+    host_present_test_presented(2, period + 0.014);
+    CHECK_EQ(host_present_unique_completed(), 2u);
+    CHECK(host_present_test_window_wake(period + 0.015, false, true));
+    CHECK_EQ(host_present_repeats(), 1u);
+    CHECK(host_present_test_window_wake(2 * period + 0.013, false, true));
+    CHECK_EQ(host_present_repeats(), 2u);
+    host_present_stop();
+}
+// Per-frame composites are recycled: the pool, not the device, supplies them
+// once it has warmed up.
+static void test_frame_composites_are_pooled() {
+    gpu::FakeDevice device;
+    host_present_set_device(&device);
+    host_present_start_offscreen(8, 8);
+    std::vector<uint8_t> px(8 * 8 * 4, 7);
+    host_present_stage_rgba(px.data(), 8, 8);
+    for (uint64_t id = 1; id <= 20; ++id) {
+        host_present_test_seal(id, HOST_SCREEN_MENU, false);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (host_present_test_last_id() != id && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK_EQ(host_present_test_last_id(), id);
+        host_present_stage_rgba(px.data(), 8, 8);
+    }
+    CHECK(host_present_composites_created() >= 1u);
+    CHECK(host_present_composites_created() <= 4u);
+    host_present_stop();
+    host_present_set_device(g_gpu.get());
+}
 static void test_repeat_counted_not_completed() {
     host_present_test_begin();
     host_present_test_seal(1);
@@ -7873,6 +7932,8 @@ static void test_presentation_service() {
     test_presenter_menu_ui_and_movie_pixels();
     test_newest_sealed_wins_and_oldest_drops();
     test_repeat_counted_not_completed();
+    test_repeat_limited_to_one_per_period();
+    test_frame_composites_are_pooled();
     test_frame_immutable_after_seal();
     test_release_after_completion_and_presentation();
     test_dropped_prefix_lifetime();

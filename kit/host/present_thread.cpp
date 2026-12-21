@@ -158,6 +158,21 @@ struct Service : std::enable_shared_from_this<Service> {
     std::thread worker;
     bool stop = false, fake = false, automatic = true, offscreen = false;
     bool duration_pacing = true;
+    // On Vulkan the presented acknowledgement arrives when the GPU finishes,
+    // not at the display's refresh, so without this limit the worker
+    // re-presents the cached image as fast as the GPU acknowledges it. A repeat
+    // frame is submitted at most once per pacing period; new frames are never
+    // limited. The cached image is already on screen, so a skipped repeat shows
+    // nothing different. Off on Apple, where the acknowledgement is paced.
+#ifdef __APPLE__
+    bool repeat_limit = false;
+#else
+    bool repeat_limit = true;
+#endif
+    // Test only: apply the limit to a fake service too.
+    bool repeat_limit_in_fake = false;
+    // The `ts` of the latest frame, new or repeat, that tick took to submit.
+    double last_submit_ts = -1;
     bool tick_pending = false, seal_pending = false;
     double last_link_tick = -1, window_started = -1;
     unsigned faults = 0, logged_faults = 0;
@@ -772,6 +787,82 @@ struct Service : std::enable_shared_from_this<Service> {
         c->format = format;
         return c;
     }
+    // Per-frame composites come from a small pool: creating and destroying a
+    // full-screen texture for every frame cost milliseconds of CPU on helper
+    // threads, and the destruction ran under `mutex`. A composite whose last
+    // reference drops goes back to the pool (see the deleter below) and is
+    // reused by a later frame; the settings, menu and prompt pages still use
+    // composite(). A frame holds its composite until its GPU work has completed
+    // (the completion handler keeps the frame), so a pooled texture is idle.
+    // Lock order: `mutex` may be held when `composite_pool_mutex` is taken; never
+    // take `mutex` while holding `composite_pool_mutex`, and never call into
+    // `device` while holding it.
+    static constexpr size_t kCompositePool = 4;
+    std::mutex composite_pool_mutex;
+    std::deque<std::unique_ptr<Composite>> composite_pool; // free ones, oldest first
+    bool composite_pool_closed = false;                    // set at stop; guarded
+    std::atomic<uint64_t> composites_created{0};
+    std::shared_ptr<Composite> frame_composite(int w, int h, gpu::Format format) {
+        std::unique_ptr<Composite> reused;
+        {
+            std::lock_guard lock(composite_pool_mutex);
+            for (auto it = composite_pool.begin(); it != composite_pool.end(); ++it)
+                if ((*it)->w == w && (*it)->h == h && (*it)->format == format &&
+                    (*it)->device == device) {
+                    reused = std::move(*it);
+                    composite_pool.erase(it);
+                    break;
+                }
+        }
+        Composite *raw = reused.release();
+        if (!raw) {
+            for (unsigned n = fail_composites.load(); n;)
+                if (fail_composites.compare_exchange_weak(n, n - 1))
+                    return nullptr;
+            gpu::Texture t = texture(w, h, format);
+            if (!t)
+                return nullptr;
+            raw = new Composite();
+            raw->device = device;
+            raw->texture = t;
+            raw->w = w;
+            raw->h = h;
+            raw->format = format;
+            ++composites_created;
+        }
+        std::weak_ptr<Service> weak = weak_from_this();
+        return std::shared_ptr<Composite>(raw, [weak](Composite *c) {
+            if (auto service = weak.lock())
+                if (service->recycle(c))
+                    return;
+            delete c;
+        });
+    }
+    // Takes only composite_pool_mutex: the deleter often runs with `mutex` held.
+    bool recycle(Composite *c) {
+        std::unique_ptr<Composite> evicted;
+        {
+            std::lock_guard lock(composite_pool_mutex);
+            if (composite_pool_closed)
+                return false;
+            composite_pool.emplace_back(c);
+            if (composite_pool.size() > kCompositePool) {
+                evicted = std::move(composite_pool.front());
+                composite_pool.pop_front();
+            }
+        }
+        return true; // `evicted` is destroyed here, after the unlock
+    }
+    // Stop: the worker is gone; destroy the pooled textures now and make any
+    // late deleter fall back to destroying its composite.
+    void close_composite_pool() {
+        std::deque<std::unique_ptr<Composite>> pooled;
+        {
+            std::lock_guard lock(composite_pool_mutex);
+            composite_pool_closed = true;
+            pooled.swap(composite_pool);
+        }
+    }
     // GPU allocation for the writer happens outside the mutex: under load an
     // allocation can wait for the device (its transfer lock is held across
     // one-shot GPU waits), and holding the mutex meanwhile stopped the worker
@@ -1038,6 +1129,13 @@ struct Service : std::enable_shared_from_this<Service> {
                     return;
                 if (!last_id)
                     return;
+                // Whatever woke the worker (an acknowledgement, a seal that
+                // was superseded), one repeat per pacing period is enough. The
+                // pacer wakes the worker once per period, so the next allowed
+                // repeat still goes out on time.
+                if (repeat_limit && (fake ? repeat_limit_in_fake : !offscreen) &&
+                    last_submit_ts >= 0 && ts - last_submit_ts < 0.9 * frame_period)
+                    return;
                 f = std::make_shared<Frame>();
                 f->repeat = true;
                 f->frame_id = last_id;
@@ -1085,6 +1183,7 @@ struct Service : std::enable_shared_from_this<Service> {
             flights.push_back(f);
             seal_pending = !mailbox.empty();
             f->submitted_ts = ts;
+            last_submit_ts = ts;
             f->acknowledgement_deadline = ts + acknowledgement_grace();
             f->input.drawable_w = rect.w;
             f->input.drawable_h = rect.h;
@@ -1150,7 +1249,7 @@ struct Service : std::enable_shared_from_this<Service> {
             bool reuse_composition = f->repeat && !prompt_page && cached && cached->w == w &&
                                      cached->h == h && cached->format == out_format;
             std::shared_ptr<Composite> out =
-                reuse_composition ? cached : composite(w, h, out_format);
+                reuse_composition ? cached : frame_composite(w, h, out_format);
             gpu::CommandBuffer cb = device->begin();
             if (!cb || !out) {
                 // Hand back what this frame took: the drawable to its swapchain,
@@ -1320,6 +1419,12 @@ std::shared_ptr<Service> begin(bool fake, bool automatic, bool offscreen) {
     }
     if (const char *mode = recomp_env("HOST_PRESENT_PACING"))
         s->duration_pacing = strcmp(mode, "immediate") != 0;
+    if (const char *limit = recomp_env("HOST_PRESENT_REPEAT_LIMIT")) {
+        if (strcmp(limit, "0") == 0)
+            s->repeat_limit = false;
+        else if (strcmp(limit, "1") == 0)
+            s->repeat_limit = true;
+    }
     if (!fake)
         if (const char *path = recomp_env("PRESENT_ACK_TRACE")) {
             s->ack_trace = fopen(path, "w");
@@ -1554,6 +1659,9 @@ extern "C" void host_present_stop() {
         s->history.world = {};
         s->history.overlay = {};
         s->cached.reset();
+        // Every frame is retired and the worker has joined: free the pooled
+        // composites; a late deleter now destroys its composite directly.
+        s->close_composite_pool();
         s->cached_settings.reset();
         s->menu_page.reset();
         s->cached_input = {};
@@ -1962,6 +2070,7 @@ extern "C" void host_present_tick_for_test(double ts) {
     }
 PRESENT_COUNTER(host_present_unique_completed, unique)
 PRESENT_COUNTER(host_present_repeats, repeats)
+PRESENT_COUNTER(host_present_composites_created, composites_created)
 PRESENT_COUNTER(host_present_drops, drops)
 PRESENT_COUNTER(host_present_waits, waits)
 PRESENT_COUNTER(host_present_settings_pages, settings_pages)
@@ -2059,6 +2168,13 @@ uint8_t host_present_test_last_pixel() {
     auto s = active.load();
     std::lock_guard lock(s->mutex);
     return s->last_pixel;
+}
+void host_present_test_repeat_limit(int on) {
+    if (auto s = active.load()) {
+        std::lock_guard lock(s->mutex);
+        s->repeat_limit = on != 0;
+        s->repeat_limit_in_fake = on != 0;
+    }
 }
 void host_present_test_fail_composites(unsigned n) {
     if (auto s = active.load())

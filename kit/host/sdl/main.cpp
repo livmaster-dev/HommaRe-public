@@ -4359,6 +4359,18 @@ void host_pgo_write() {
 //    the cores of the highest capacity. Threads it starts later inherit that
 //    and crowd the same core, which is why it is not the default.
 namespace {
+// The file holds a decimal number (kHz for cpufreq); -1 when it cannot be read.
+int read_sysfs_int(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return -1;
+    int v = -1;
+    if (fscanf(f, "%d", &v) != 1)
+        v = -1;
+    fclose(f);
+    return v;
+}
+
 struct Adpf {
     void *session = nullptr;
     int (*report)(void *, int64_t) = nullptr;
@@ -4455,5 +4467,91 @@ extern "C" void host_game_frame_done(void) {
     }
     if (work > 0)
         g_adpf.report(g_adpf.session, work);
+}
+
+namespace {
+struct Thermal {
+    bool tried = false;
+    void *(*acquire)(void) = nullptr;
+    int (*status)(void *) = nullptr;
+    float (*headroom)(void *, int) = nullptr;
+    void *manager = nullptr;
+    float last_headroom = -1.0f;
+    uint64_t last_call_ns = 0;
+    bool called = false;
+};
+Thermal g_thermal;
+
+int fastest_cpu() {
+    static int cpu = -2;
+    if (cpu != -2)
+        return cpu;
+    int best = -1, best_cap = -1;
+    for (int c = 0; c < 64; ++c) {
+        char path[96];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            break;
+        int cap = 0;
+        if (fscanf(f, "%d", &cap) != 1)
+            cap = 0;
+        fclose(f);
+        if (cap >= best_cap) {
+            best_cap = cap;
+            best = c;
+        }
+    }
+    cpu = best;
+    return cpu;
+}
+
+void thermal_lookup() {
+    g_thermal.tried = true;
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!lib)
+        return;
+    g_thermal.acquire = reinterpret_cast<void *(*)(void)>(dlsym(lib, "AThermal_acquireManager"));
+    g_thermal.status = reinterpret_cast<int (*)(void *)>(
+        dlsym(lib, "AThermal_getCurrentThermalStatus"));
+    g_thermal.headroom = reinterpret_cast<float (*)(void *, int)>(
+        dlsym(lib, "AThermal_getThermalHeadroom"));
+    if (g_thermal.acquire)
+        g_thermal.manager = g_thermal.acquire();
+}
+} // namespace
+
+// The game is bound by one thread, and its speed is the fastest core's frequency; a hot
+// phone caps that core, so a measurement without this line cannot be compared with another.
+extern "C" void host_perf_log_extra(void) {
+    if (!g_thermal.tried)
+        thermal_lookup();
+    const int status = (g_thermal.manager && g_thermal.status) ? g_thermal.status(g_thermal.manager) : -1;
+    // The system returns NaN when asked more often than every 10 seconds: keep the last value.
+    if (g_thermal.manager && g_thermal.headroom) {
+        const uint64_t now = os_monotonic_ns();
+        if (!g_thermal.called || now - g_thermal.last_call_ns >= 10000000000ull) {
+            g_thermal.called = true;
+            g_thermal.last_call_ns = now;
+            const float h = g_thermal.headroom(g_thermal.manager, 0);
+            g_thermal.last_headroom = std::isnan(h) ? -1.0f : h;
+        }
+    }
+    const int cpu = fastest_cpu();
+    char path[160];
+    int cap = -1, of = -1, now_mhz = -1;
+    if (cpu >= 0) {
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", cpu);
+        const int khz = read_sysfs_int(path);
+        cap = khz < 0 ? -1 : khz / 1000;
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+        const int max_khz = read_sysfs_int(path);
+        of = max_khz < 0 ? -1 : max_khz / 1000;
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
+        const int cur_khz = read_sysfs_int(path);
+        now_mhz = cur_khz < 0 ? -1 : cur_khz / 1000;
+    }
+    fprintf(stderr, "thermal: status %d headroom %.2f cpu%d cap %d of %d MHz now %d MHz\n", status,
+            g_thermal.last_headroom, cpu, cap, of, now_mhz);
 }
 #endif

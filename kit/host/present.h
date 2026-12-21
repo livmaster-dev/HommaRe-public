@@ -278,6 +278,11 @@ void host_present_stage_rgba(const uint8_t *rgba, int w, int h);
 // path. Only drawable acknowledgements enter the windowed continuous metric.
 uint64_t host_present_unique_completed(void);
 uint64_t host_present_repeats(void);
+// Full-screen textures created for per-frame composition; recycled ones are not
+// counted, so this stops growing once the pool has warmed up.
+uint64_t host_present_composites_created(void);
+// Test only: apply the once-per-refresh repeat limit (also to a fake service).
+void host_present_test_repeat_limit(int on);
 uint64_t host_present_drops(void);
 uint64_t host_present_waits(void);
 // Sealed frames that carried the open settings page.

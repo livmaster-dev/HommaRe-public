@@ -9,6 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 
+// The host's extra line for RECOMP_FPS_LOG (sdl/main.cpp, Android: thermal status and the
+// fastest core's frequency cap), printed right after the fps line. Nothing elsewhere.
+extern "C" __attribute__((weak)) void host_perf_log_extra(void) {}
+
 namespace {
 struct Canvas {
     std::vector<uint8_t> &px;
@@ -124,6 +128,7 @@ void PerformanceOverlay::draw(gpu::Device *device, gpu::CommandBuffer cb, gpu::T
             last = t;
             fprintf(stderr, "fps: new %.1f display %.1f frame %.1f ms p95 %.1f ms gpu %.1f ms\n",
                     s.new_fps, s.display_fps, s.median_ms, s.p95_ms, s.gpu_ms);
+            host_perf_log_extra();
         }
     }
     if (capture.enabled && !mode)
