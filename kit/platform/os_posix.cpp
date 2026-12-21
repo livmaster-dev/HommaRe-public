@@ -28,6 +28,9 @@
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include <time.h>
@@ -827,6 +830,33 @@ void *os_vm_reserve_at(void *at, size_t bytes) {
         return nullptr;
     }
     return p;
+}
+void *os_vm_reserve_twice(void *at, size_t bytes, void **alias) {
+    *alias = nullptr;
+#if defined(__linux__) && defined(SYS_memfd_create)
+    // The system call: bionic's memfd_create needs API 30.
+    const int fd = (int)syscall(SYS_memfd_create, "guest-memory", 1u /* MFD_CLOEXEC */);
+    if (fd < 0)
+        return nullptr;
+    void *p = MAP_FAILED, *q = MAP_FAILED;
+    if (ftruncate(fd, (off_t)bytes) == 0) {
+        p = mmap(at, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        q = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    }
+    close(fd);
+    if (p == at && q != MAP_FAILED) {
+        *alias = q;
+        return p;
+    }
+    if (p != MAP_FAILED)
+        munmap(p, bytes);
+    if (q != MAP_FAILED)
+        munmap(q, bytes);
+#else
+    (void)at;
+    (void)bytes;
+#endif
+    return nullptr;
 }
 void os_vm_release(void *p, size_t bytes) {
     munmap(p, bytes);

@@ -264,6 +264,10 @@ void *os_vm_reserve_at(void *at, size_t bytes) {
     }
     return p;
 }
+void *os_vm_reserve_twice(void *, size_t, void **alias) {
+    *alias = nullptr;
+    return nullptr;
+}
 void os_vm_release(void *p, size_t bytes) {
     (void)bytes;
     VirtualFree(p, 0, MEM_RELEASE);

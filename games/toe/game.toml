@@ -72,6 +72,10 @@ x87_cache = false
 # As in the base game (game.toml there): lazy buffers by page protection, guest
 # memory at a fixed address (macOS), and the CALL continuation hint for RET.
 write_track = "protect"
+# The functions that write nearly all of those pages (particles and the map's
+# dynamic geometry): where the arena has a second mapping (Android) they store
+# through it, and the pages stay protected (kit/runtime/vb_store.h).
+vb_writers = [0x0056a820, 0x0059aa30, 0x005856c0]
 fixed_guest_base = true
 ret_hint = true
 lean_calls = true

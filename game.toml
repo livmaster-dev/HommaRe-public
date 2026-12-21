@@ -80,6 +80,10 @@ x87_cache = false
 # compare, two global loads after every store, was a fifth of the zoomed-out
 # map's frame (2026-10-20 profile).
 write_track = "protect"
+# The functions that write nearly all of those pages (particles and the map's
+# dynamic geometry): where the arena has a second mapping (Android) they store
+# through it, and the pages stay protected (kit/runtime/vb_store.h).
+vb_writers = [0x00644ad0, 0x0064b300, 0x0068dd70]
 # macOS: guest memory at a fixed address the translated code takes as a
 # constant, instead of reloading the arena pointer before every access.
 fixed_guest_base = true

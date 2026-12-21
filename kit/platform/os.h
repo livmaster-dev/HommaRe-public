@@ -49,6 +49,10 @@ OsThreadId os_thread_id_of(const OsThread *t);
 void *os_vm_reserve(size_t bytes); // NULL on failure
 // The same at exactly `at`, or NULL when the system puts it anywhere else.
 void *os_vm_reserve_at(void *at, size_t bytes);
+// The same memory mapped twice, at `at` and wherever *alias says: protecting
+// pages of one leaves the other writable. NULL where the system has no such
+// mapping; both are released with os_vm_release.
+void *os_vm_reserve_twice(void *at, size_t bytes, void **alias);
 void os_vm_release(void *p, size_t bytes);
 
 // ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@
 #include "dx.h"
 #include "../runtime/guest.h"
 #include "../runtime/memory.h"
+#include "../runtime/vb_store.h"
 #include "../runtime/display_seam.h"
 #include "../runtime/win32.h"
 #include "../platform/os.h"
@@ -3136,7 +3137,9 @@ extern "C" void d3d9_prewrite(uint32_t buffer, uint32_t offset, uint32_t bytes) 
         const char *v = recomp_env("D3D9_PREWRITE");
         return !(v && v[0] == '0');
     }();
-    if (!on || !bytes || !g_track_len)
+    // With a second mapping the writers mark and store through it (vb_store.h):
+    // opening the pages would only cost the mprotects it saves.
+    if (!on || !bytes || !g_track_len || g_mem_alias)
         return;
 #if D9_PAGE_PROTECT
     if (!g_prewrite_live)

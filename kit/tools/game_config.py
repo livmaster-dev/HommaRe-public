@@ -196,6 +196,9 @@ def load(game_dir):
         raise ValueError("%s: [translate] flag_cache must be a boolean" % source)
     if not isinstance(translate.setdefault("x87_cache", False), bool):
         raise ValueError("%s: [translate] x87_cache must be a boolean" % source)
+    writers = translate.setdefault("vb_writers", [])
+    if not isinstance(writers, list) or not all(type(a) is int and a > 0 for a in writers):
+        raise ValueError("%s: [translate] vb_writers must be a list of addresses" % source)
     alignment = translate.setdefault("function_alignment", 16)
     if type(alignment) is not int or alignment <= 0:
         raise ValueError("%s: [translate] function_alignment must be a positive integer" % source)
