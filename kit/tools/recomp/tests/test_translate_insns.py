@@ -1131,12 +1131,12 @@ CACHE_MODES = ("context", "cached")
 def built(request):
     """Translate every case, compile the ones that translated into one shared
     library with the harness, and return (Native, {case name: error})."""
-    saved = T.REG_CACHE, T.FLAG_CACHE, T.X87_CACHE
-    T.REG_CACHE = T.FLAG_CACHE = T.X87_CACHE = request.param == "cached"
+    saved = T.REG_CACHE, T.FLAG_CACHE, T.X87_CACHE, T.XMM_CACHE
+    T.REG_CACHE = T.FLAG_CACHE = T.X87_CACHE = T.XMM_CACHE = request.param == "cached"
     try:
         return build_cases()
     finally:
-        T.REG_CACHE, T.FLAG_CACHE, T.X87_CACHE = saved
+        T.REG_CACHE, T.FLAG_CACHE, T.X87_CACHE, T.XMM_CACHE = saved
 
 
 def build_cases(cases=None):
@@ -1314,15 +1314,15 @@ def x87_state_cases():
 def x87_pair():
     """The x87 cases built twice: with the stack in the context, and with
     reg_cache, flag_cache and x87_cache on."""
-    saved = T.REG_CACHE, T.FLAG_CACHE, T.X87_CACHE
+    saved = T.REG_CACHE, T.FLAG_CACHE, T.X87_CACHE, T.XMM_CACHE
     try:
-        T.REG_CACHE = T.FLAG_CACHE = T.X87_CACHE = False
+        T.REG_CACHE = T.FLAG_CACHE = T.X87_CACHE = T.XMM_CACHE = False
         context = build_cases(x87_state_cases())
-        T.REG_CACHE = T.FLAG_CACHE = T.X87_CACHE = True
+        T.REG_CACHE = T.FLAG_CACHE = T.X87_CACHE = T.XMM_CACHE = True
         cached = build_cases(x87_state_cases())
         return context, cached
     finally:
-        T.REG_CACHE, T.FLAG_CACHE, T.X87_CACHE = saved
+        T.REG_CACHE, T.FLAG_CACHE, T.X87_CACHE, T.XMM_CACHE = saved
 
 
 def random_x87(rng, c):

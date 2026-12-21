@@ -611,6 +611,24 @@ static inline float xmm_f32(const X86 *c, int reg) {
 static inline void xmm_set_f32(X86 *c, int reg, float v) {
     memcpy(&c->xmm[reg][0], &v, 4);
 }
+/* The same on a register's copy in locals (tools/recomp/translate.py
+ * cache_xmm, game.toml [translate] xmm_cache). */
+RECOMP_HOT_INLINE double xmmv_f64(const uint32_t x[4]) {
+    double v;
+    memcpy(&v, x, 8);
+    return v;
+}
+RECOMP_HOT_INLINE void xmmv_set_f64(uint32_t x[4], double v) {
+    memcpy(x, &v, 8);
+}
+RECOMP_HOT_INLINE float xmmv_f32(const uint32_t x[4]) {
+    float v;
+    memcpy(&v, x, 4);
+    return v;
+}
+RECOMP_HOT_INLINE void xmmv_set_f32(uint32_t x[4], float v) {
+    memcpy(x, &v, 4);
+}
 /* One dword lane as the float it holds and back, for the packed single forms
  * (ADDPS, CVTDQ2PS...), which the translator spells lane by lane. */
 static inline float lane_f32(uint32_t bits) {

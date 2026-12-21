@@ -69,6 +69,12 @@ FLAG_CACHE = False
 # marks and TOP are written once where the run ends, exactly as the
 # instruction-by-instruction code would have left them.
 X87_CACHE = False
+# game.toml [translate] xmm_cache: keep the XMM registers a function uses in C
+# locals (cache_xmm), written to the context before a call or return where
+# changed and read again after a call. In the context a MOVSS from memory is
+# four stores the C compiler must keep, and every operation loads its operands
+# back.
+XMM_CACHE = False
 # game.toml [translate] ret_hint: each CALL stores its continuation in
 # c->ret_expect, each function takes it on entry, and a RET that pops it back
 # returns without recomp_return's continuation lookup (runtime/x86.h).
@@ -119,10 +125,11 @@ def configure_module(cfg, key):
     global RESUMABLE_STACKS, FLAG_LIVENESS
     RESUMABLE_STACKS = cfg["translate"].get("resumable_stacks", False)
     FLAG_LIVENESS = cfg["translate"].get("flag_liveness", "block")
-    global REG_CACHE, RET_HINT, FLAG_CACHE, X87_CACHE
+    global REG_CACHE, RET_HINT, FLAG_CACHE, X87_CACHE, XMM_CACHE
     REG_CACHE = bool(cfg["translate"].get("reg_cache", False))
     FLAG_CACHE = bool(cfg["translate"].get("flag_cache", False))
     X87_CACHE = bool(cfg["translate"].get("x87_cache", False))
+    XMM_CACHE = bool(cfg["translate"].get("xmm_cache", False))
     RET_HINT = bool(cfg["translate"].get("ret_hint", False))
     mods = {m["key"]: m for m in cfg.get("aux_modules", [])}
     if key not in mods:
@@ -180,10 +187,11 @@ def configure(cfg):
     global RESUMABLE_STACKS, FLAG_LIVENESS
     RESUMABLE_STACKS = cfg["translate"].get("resumable_stacks", False)
     FLAG_LIVENESS = cfg["translate"].get("flag_liveness", "block")
-    global REG_CACHE, RET_HINT, FLAG_CACHE, X87_CACHE
+    global REG_CACHE, RET_HINT, FLAG_CACHE, X87_CACHE, XMM_CACHE
     REG_CACHE = bool(cfg["translate"].get("reg_cache", False))
     FLAG_CACHE = bool(cfg["translate"].get("flag_cache", False))
     X87_CACHE = bool(cfg["translate"].get("x87_cache", False))
+    XMM_CACHE = bool(cfg["translate"].get("xmm_cache", False))
     RET_HINT = bool(cfg["translate"].get("ret_hint", False))
     global VB_WRITERS
     VB_WRITERS = frozenset(int(a) for a in cfg["translate"].get("vb_writers", ()))
@@ -1009,13 +1017,14 @@ def flag_helper_flags(name):
     return FLAG_HELPERS.get(name)
 
 
-def cache_flags(out, prologue):
-    """FLAG_CACHE: rewrite one function's lines (out[:prologue] is its opening
-    and dispatch) so c->eflags_cf/zf/sf/of/pf/af live in locals fcf_ ... faf_.
+def cache_context(out, prologue, state):
+    """Rewrite one function's lines (out[:prologue] is its opening and dispatch)
+    so a part of the context - the arithmetic flags or the XMM registers, as
+    `state` describes it, called "flags" below - lives in locals.
 
     A line through which something outside the function may see the flags - a
     call to a translated function or a runtime service, a helper that reads
-    or writes them (FLAG_HELPERS), a return, an indirect jump - keeps the
+    or writes them (state.helper), a return, an indirect jump - keeps the
     context form for its own flag references. Before it, the flags it may read
     are stored, but only those a path from the last store or reload can have
     changed ("dirty"); after it, the flags it may write are read again. The
@@ -1024,50 +1033,51 @@ def cache_flags(out, prologue):
     label named other than by a goto starts with every flag dirty.
 
     Returns None, leaving the function as it was, where that cannot be done
-    safely: setjmp and SEH frames, a flag whose address is taken, a C loop or
+    safely: setjmp and SEH frames, a reference state.cacheable refuses, a C loop or
     an else, a label inside a block, and the placements cache_registers
     refuses (an observing line that also jumps, opens a block or starts with
     else, a closing brace, case or default)."""
+    NONE = frozenset()
     head, body = out[:prologue], out[prologue:]
     text = "\n".join(body)
     if ("setjmp" in text or "seh_" in text or "seh_mark_" in "\n".join(head)
-            or "&c->eflags" in text):
+            or not state.cacheable(text)):
         return None
-    cached = frozenset(_FLAG_REF.findall(text))
+    cached = state.refs(text)
     if not cached:
         return None
     n = len(body)
     codes = [_COMMENT.sub("", line).strip() for line in body]
-    spill_at = []        # flags stored before each line, if dirty
-    reload_at = []       # flags read again after each line
-    writes = []          # flags a plain line assigns
+    spill_at = []        # state stored before each line, if dirty
+    reload_at = []       # state read again after each line
+    writes = []          # state a plain line assigns
     gotos = []
     label_at = []
     # Blocks each line opens less those it closes. The generated code has no
     # braces in strings or characters, and comments are already gone.
     braces = [code.count("{") - code.count("}") for code in codes]
     for code in codes:
-        refs = frozenset(_FLAG_REF.findall(code))
-        spill, reload = NO_FLAGS, NO_FLAGS
+        refs = state.refs(code)
+        spill, reload = NONE, NONE
         if (_MACRO_CALL.search(code) or _RETURN.search(code)
                 or any(m not in _KNOWN_MACROS for m in _UPPER_CALL.findall(code))
                 or len(_BARE_CTX.findall(code)) > len(_CTX_CALL.findall(code))):
-            spill = reload = ALL_FLAGS   # the context reaches something unnamed
+            spill = reload = state.ALL   # the context reaches something unnamed
         else:
             for name in _CTX_CALL.findall(code):
-                f = flag_helper_flags(name)
+                f = state.helper(name)
                 if f is None:
-                    spill = reload = ALL_FLAGS
+                    spill = reload = state.ALL
                     break
                 spill, reload = spill | f[0], reload | f[1]
         if spill or reload:
             spill_at.append((spill | refs) & cached)
             reload_at.append((reload | refs) & cached)
-            writes.append(NO_FLAGS)
+            writes.append(NONE)
         else:
-            spill_at.append(NO_FLAGS)
-            reload_at.append(NO_FLAGS)
-            writes.append(frozenset(a or b for a, b in _FLAG_WRITE.findall(code)) & cached)
+            spill_at.append(NONE)
+            reload_at.append(NONE)
+            writes.append(state.writes(code) & cached)
         gotos.append(_GOTO.findall(code))
         m = _LABEL_DEF.match(code)
         label_at.append(m.group(1) if m else None)
@@ -1077,7 +1087,7 @@ def cache_flags(out, prologue):
     for code in codes:
         for lab in _LABEL_ANY.findall(_LABEL_DEF.sub("", _GOTO.sub("", code))):
             label_in[lab] = set(cached)
-    before = [NO_FLAGS] * n
+    before = [NONE] * n
     while True:
         changed = False
         dirty = set()
@@ -1128,14 +1138,13 @@ def cache_flags(out, prologue):
     rewritten = []
     for i, line in enumerate(body):
         if not (spill_at[i] or reload_at[i]):
-            rewritten.append(_FLAG_REF.sub(lambda m: "f%s_" % m.group(1), line)
-                             if writes[i] or "c->eflags_" in line else line)
+            rewritten.append(state.local(line))
             continue
         code = codes[i]
-        spill = [f for f in FLAG_ORDER if f in spill_at[i] and f in before[i]]
-        reload = [f for f in FLAG_ORDER if f in reload_at[i]]
+        spill = [r for r in state.ORDER if r in spill_at[i] and r in before[i]]
+        reload = [r for r in state.ORDER if r in reload_at[i]]
         indent = line[:len(line) - len(line.lstrip())]
-        pre = " ".join("c->eflags_%s = f%s_;" % (f, f) for f in spill)
+        pre = " ".join(state.store(r) for r in spill)
         # A jump-table arm that leaves the function (`default: c->eip = ...;
         # recomp_jump(c, t_); return;`, `case ...: JUMP_FN(...);`): the store
         # goes after its label, and nothing follows it to reload for.
@@ -1150,10 +1159,113 @@ def cache_flags(out, prologue):
             return None   # the reload would land inside the block the line opens
         rewritten.append(indent + pre + " " + line.strip() if pre else line)
         if reload and not _ENDS_RETURNING.search(code):
-            rewritten.append(indent + " ".join("f%s_ = c->eflags_%s;" % (f, f) for f in reload))
-    decl = "    uint32_t " + ", ".join("f%s_ = c->eflags_%s" % (f, f)
-                                       for f in FLAG_ORDER if f in cached) + ";"
+            rewritten.append(indent + " ".join(state.load(r) for r in reload))
+    decl = "    " + state.declare([r for r in state.ORDER if r in cached])
     return [out[0], decl] + out[1:prologue] + rewritten
+
+
+class FlagState(object):
+    """What cache_context needs to know of the six arithmetic flags."""
+    ALL = ALL_FLAGS
+    ORDER = FLAG_ORDER
+    helper = staticmethod(flag_helper_flags)
+
+    @staticmethod
+    def cacheable(text):
+        return "&c->eflags" not in text
+
+    @staticmethod
+    def refs(code):
+        return frozenset(_FLAG_REF.findall(code))
+
+    @staticmethod
+    def writes(code):
+        return frozenset(a or b for a, b in _FLAG_WRITE.findall(code))
+
+    @staticmethod
+    def local(line):
+        return _FLAG_REF.sub(lambda m: "f%s_" % m.group(1), line)
+
+    @staticmethod
+    def store(f):
+        return "c->eflags_%s = f%s_;" % (f, f)
+
+    @staticmethod
+    def load(f):
+        return "f%s_ = c->eflags_%s;" % (f, f)
+
+    @staticmethod
+    def declare(flags):
+        return "uint32_t " + ", ".join("f%s_ = c->eflags_%s" % (f, f) for f in flags) + ";"
+
+
+_XMM_ANY = re.compile(r"c->xmm\b|\bxmm_(?:set_)?f(?:32|64)\(")
+_XMM_REF = re.compile(r"c->xmm\[(\d)\](?=\[)|\bxmm_(?:set_)?f(?:32|64)\(c, (\d)(?=[,)])")
+_XMM_WRITE = re.compile(
+    r"c->xmm\[(\d)\]\[\d\]\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--)"
+    r"|memcpy\(\s*&c->xmm\[(\d)\]|\bxmm_set_f(?:32|64)\(c, (\d),")
+_XMM_LANE = re.compile(r"c->xmm\[(\d)\](?=\[)")
+_XMM_HELPER = re.compile(r"\bxmm_((?:set_)?f(?:32|64))\(c, (\d)(?=[,)])")
+#: Helpers that take the context but touch no XMM register: of runtime/x86.h's
+#: only the four xmm_ accessors do (test_translate_xmm.py checks it).
+XMM_FREE_HELPERS = (FLAG_FREE_HELPERS | frozenset(FLAG_HELPERS)) - frozenset(
+    ("xmm_f32", "xmm_set_f32", "xmm_f64", "xmm_set_f64"))
+_XMM_ACCESSORS = frozenset(("xmm_f32", "xmm_set_f32", "xmm_f64", "xmm_set_f64"))
+
+
+class XmmState(object):
+    """What cache_context needs to know of the eight XMM registers. Each lives
+    in a local uint32_t xN_[4], which the C compiler splits into its lanes; a
+    register counts as written whole, so its other lanes are the ones read at
+    entry or after the last call."""
+    ORDER = tuple("01234567")
+    ALL = frozenset(ORDER)
+
+    @staticmethod
+    def helper(name):
+        if name in XMM_FREE_HELPERS or name in _XMM_ACCESSORS or REG_FREE_HELPER_RE.match(name):
+            return (frozenset(), frozenset())
+        return None
+
+    @staticmethod
+    def cacheable(text):
+        return len(_XMM_ANY.findall(text)) == len(_XMM_REF.findall(text))
+
+    @staticmethod
+    def refs(code):
+        return frozenset(a or b for a, b in _XMM_REF.findall(code))
+
+    @staticmethod
+    def writes(code):
+        return frozenset(a or b or d for a, b, d in _XMM_WRITE.findall(code))
+
+    @staticmethod
+    def local(line):
+        line = _XMM_LANE.sub(lambda m: "x%s_" % m.group(1), line)
+        return _XMM_HELPER.sub(lambda m: "xmmv_%s(x%s_" % (m.group(1), m.group(2)), line)
+
+    @staticmethod
+    def store(r):
+        return "memcpy(c->xmm[%s], x%s_, 16);" % (r, r)
+
+    @staticmethod
+    def load(r):
+        return "memcpy(x%s_, c->xmm[%s], 16);" % (r, r)
+
+    @staticmethod
+    def declare(regs):
+        return ("uint32_t " + ", ".join("x%s_[4]" % r for r in regs) + "; " +
+                " ".join(XmmState.load(r) for r in regs))
+
+
+def cache_flags(out, prologue):
+    """FLAG_CACHE: the arithmetic flags in locals fcf_ ... faf_ (cache_context)."""
+    return cache_context(out, prologue, FlagState)
+
+
+def cache_xmm(out, prologue):
+    """XMM_CACHE: the XMM registers in locals x0_ ... x7_ (cache_context)."""
+    return cache_context(out, prologue, XmmState)
 
 
 def flag_effect(insn):
@@ -3581,6 +3693,14 @@ class Translator(object):
                 self.stats["_flag_cache"] += 1
             else:
                 self.stats["_flag_cache_skipped"] += 1
+        if XMM_CACHE:
+            cached = cache_xmm(out, prologue)
+            if cached is not None:
+                out = cached
+                prologue += 1
+                self.stats["_xmm_cache"] += 1
+            elif any("xmm" in line for line in out):
+                self.stats["_xmm_cache_skipped"] += 1
         out.append("}")
         if entries:
             out.append("void fn_%08x(X86 *c) { body_%08x(c, 0u); }" % (fn.addr, fn.addr))
@@ -6707,13 +6827,14 @@ def main():
         # Host-only ownership bookkeeping does not execute a guest instruction
         # or modify its CPU. The first guest operation must still reach ADDR.
         # REG_CACHE: loading the register locals does not touch the guest,
-        # nor does copying the flags (FLAG_CACHE);
+        # nor does copying the flags (FLAG_CACHE) or XMM registers (XMM_CACHE);
         # RET_HINT: nor does taking the caller's continuation; X87_CACHE: nor
         # does opening an x87 run (it reads TOP and declares its locals). They
         # come in whichever order the passes put them.
         while lines and (lines[0].strip() == "uint64_t seh_mark_ = recomp_seh_frame_mark(c);"
                          or (lines[0].strip().startswith("uint32_t r") and "= c->r[" in lines[0])
                          or (lines[0].strip().startswith("uint32_t f") and "= c->eflags_" in lines[0])
+                         or (lines[0].strip().startswith("uint32_t x") and "_, c->xmm[" in lines[0])
                          or lines[0].strip() == "const uint32_t ret_exp_ = c->ret_expect;"
                          or lines[0].strip().startswith("{   /* x87 run */")):
             lines = lines[1:]
