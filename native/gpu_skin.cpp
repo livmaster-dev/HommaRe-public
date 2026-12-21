@@ -50,6 +50,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <time.h>
+#include <deque>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -191,6 +193,7 @@ struct KeyHash {
 
 struct Slot {
     uint32_t refs = 0, pal = 0, gen = 0;
+    uint32_t mesh = 0; // S.mesh's
     bool used = false;
 };
 struct Pal {
@@ -202,50 +205,59 @@ struct Freed {
     uint32_t what; // a slot, or a palette index | 0x80000000
 };
 
+struct Mesh {
+    uint32_t base = ~0u; // the first pool vertex, or ~0u: unusable
+    uint32_t nv = 0, refs = 0; // refs: the records that draw from it
+    uint64_t used = 0;         // the present a record last took it or let it go
+    uint64_t print = 0;  // mesh_print() then: another mesh may come to the same address
+};
+
 struct State {
     bool ready = false, failed = false, kit = false;
     uint32_t base = 0, nverts = 0; // the big buffer's guest memory and its vertices
     uint32_t vb = 0;               // the kit's buffer for it, 0 while there is none
     uint64_t looked = ~0ull;       // the present at which bound() last looked for one
     std::vector<uint32_t> map, pool, heap, tab;
-    uint32_t pool_used = 0;
-    std::unordered_map<Key, uint32_t, KeyHash> meshes; // mesh -> its first pool vertex, or ~0u: unusable
+    uint32_t pool_used = 0; // vertices taken, holes left out
+    std::map<uint32_t, uint32_t> pool_free{{0, POOL_VERTS}}; // first vertex -> how many
+    std::vector<Mesh> mesh;                                  // never shrinks; free_mesh are the unused ones
+    std::vector<uint32_t> free_mesh;
+    std::unordered_map<Key, uint32_t, KeyHash> meshes; // the mesh's index in S.mesh
     std::vector<Slot> slots;
     std::vector<uint32_t> free_slots;
     std::vector<Pal> pals;
-    std::vector<uint32_t> free_pals[4];
+    std::vector<uint32_t> free_pals[5];
     uint32_t pal_top = SLOTS * H5_PART_WORDS;
     std::unordered_map<Key, uint32_t, KeyHash> pal_of;
-    std::vector<Freed> freed;
-    uint32_t gen = 0;
+    std::deque<Freed> freed;
+    uint32_t gen = 0, mesh_gen = 0;
 } S;
 
 struct Stats {
-    uint64_t parts, gpu_parts, cpu_parts, why[8], verts, bad_parts, bad_pos, bad_nrm, bad_t0, bad_t1,
-        bad_uv, gpu_verts, gpu_bad, gpu_bad_ref, gpu_moved, staged, restaged;
+    uint64_t parts, gpu_parts, cpu_parts, why[12], verts, bad_parts, bad_pos, bad_nrm, bad_t0, bad_t1,
+        bad_uv, gpu_verts, gpu_bad, gpu_bad_ref, gpu_moved, staged, restaged, near;
     float max_pos;
     int64_t last;
 } st;
 
-const char *kWhy[8] = {"not skinned", "mesh", "part flags", "light cache", "lights > 8", "buffers full",
-                       "no palette", "other"};
+const char *kWhy[12] = {"static", "mesh", "part flags", "light cache", "lights > 8", "buffers full",
+                        "no palette", "other", "rigid: lights", "rigid: fog", "", ""};
 
+// The records freed long enough ago, oldest first: freed is in order of time.
 void release_frees() {
+    if (S.freed.empty())
+        return;
     const uint64_t now = d3d9_vfetch_frames();
-    size_t k = 0;
-    for (const Freed &f : S.freed) {
-        if (f.at + QUARANTINE > now) {
-            S.freed[k++] = f;
-            continue;
-        }
-        if (f.what & 0x80000000u) {
-            const uint32_t p = f.what & 0x7fffffffu;
+    while (!S.freed.empty() && S.freed.front().at + QUARANTINE <= now) {
+        const uint32_t what = S.freed.front().what;
+        S.freed.pop_front();
+        if (what & 0x80000000u) {
+            const uint32_t p = what & 0x7fffffffu;
             S.free_pals[S.pals[p].cls].push_back(p);
         } else {
-            S.free_slots.push_back(f.what);
+            S.free_slots.push_back(what);
         }
     }
-    S.freed.resize(k);
 }
 
 void pal_unref(uint32_t p) {
@@ -267,6 +279,8 @@ void slot_unref(uint32_t s, uint32_t n) {
     sl.used = false;
     pal_unref(sl.pal);
     sl.pal = 0;
+    S.mesh[sl.mesh].refs--;
+    S.mesh[sl.mesh].used = d3d9_vfetch_frames();
     S.freed.push_back({d3d9_vfetch_frames(), s});
 }
 
@@ -435,27 +449,116 @@ uint32_t mesh_channel(uint32_t mesh, uint32_t id) {
     return 0;
 }
 
-// The mesh's first vertex in the pool, made on first use; ~0u when it cannot be.
-uint32_t mesh_pool(uint32_t mesh, uint32_t nv) {
+// The mesh's arrays and a few of its vertices, folded together.
+uint64_t mesh_print(uint32_t mesh, uint32_t recs, uint32_t nv) {
+    const uint32_t pos = rd32(mesh + 0x0cu), idx = rd32(mesh + 0x30u), npos = (rd32(mesh + 0x10u) - pos) / 12u;
+    uint64_t h = (uint64_t)pos << 32 | idx;
+    const auto add = [&h](uint32_t w) { h = (h ^ w) * 0x100000001b3ull, h ^= h >> 29; };
+    add(npos);
+    add(rd32(mesh + 0x24u));
+    const uint32_t step = nv / 8u + 1u;
+    for (uint32_t i = 0; i < nv; i += step) {
+        for (uint32_t k = 0; k < 0x14u; k += 4u)
+            add(rd32(recs + i * 0x14u + k));
+        const uint32_t pi = rd16(idx + i * 2u);
+        for (uint32_t k = 0; pi < npos && k < 12u; k += 4u)
+            add(rd32(pos + pi * 12u + k));
+    }
+    return h;
+}
+
+// Gives a mesh's room in the pool back; nothing draws from it.
+void mesh_drop(Mesh &m) {
+    if (m.base == ~0u)
+        return;
+    S.pool_used -= m.nv;
+    auto it = S.pool_free.emplace(m.base, m.nv).first;
+    const auto next = std::next(it);
+    if (next != S.pool_free.end() && it->first + it->second == next->first) {
+        it->second += next->second;
+        S.pool_free.erase(next);
+    }
+    if (it != S.pool_free.begin()) {
+        const auto prev = std::prev(it);
+        if (prev->first + prev->second == it->first) {
+            prev->second += it->second;
+            S.pool_free.erase(it);
+        }
+    }
+    m.base = ~0u;
+}
+
+// Room for nv vertices, or ~0u. When there is none, the meshes that no
+// record has drawn from for a while make some.
+uint32_t pool_take(uint32_t nv) {
+    for (int turn = 0; turn < 2; ++turn) {
+        for (auto it = S.pool_free.begin(); it != S.pool_free.end(); ++it) {
+            if (it->second < nv)
+                continue;
+            const uint32_t at = it->first, left = it->second - nv;
+            S.pool_free.erase(it);
+            if (left)
+                S.pool_free.emplace(at + nv, left);
+            S.pool_used += nv;
+            return at;
+        }
+        static uint64_t swept = 0;
+        const uint64_t now = d3d9_vfetch_frames();
+        if (turn || (swept && now < swept + 60))
+            break;
+        swept = now;
+        const uint32_t before = S.pool_used;
+        for (auto it = S.meshes.begin(); it != S.meshes.end();) {
+            Mesh &m = S.mesh[it->second];
+            if (m.refs || m.used + 600 > now) {
+                ++it;
+                continue;
+            }
+            mesh_drop(m);
+            S.free_mesh.push_back(it->second);
+            it = S.meshes.erase(it);
+        }
+        fprintf(stderr, "[gpu-skin] the mesh pool is full: %u of its %u vertices freed\n", before - S.pool_used,
+                before);
+    }
+    return ~0u;
+}
+
+// The mesh in the pool (its index in S.mesh), put there on first use; its base
+// is ~0u when it cannot be. A rigid part's has no weights: its one bone is the
+// part's matrix.
+uint32_t mesh_pool(uint32_t mesh, uint32_t nv, bool rigid) {
     const uint32_t recs = rd32(mesh + 0x18u);
-    const Key key{(uint64_t)mesh << 32 | recs, nv};
+    const Key key{(uint64_t)mesh << 32 | recs, nv | (rigid ? 1ull << 32 : 0)};
+    const uint64_t print = mesh_print(mesh, recs, nv);
     auto it = S.meshes.find(key);
-    if (it != S.meshes.end())
-        return it->second;
+    if (it != S.meshes.end()) {
+        if (S.mesh[it->second].print == print)
+            return it->second;
+        // Another mesh at the old one's address. The old one's records keep it.
+        Mesh &old = S.mesh[it->second];
+        if (old.base == ~0u || (!old.refs && old.used + QUARANTINE < d3d9_vfetch_frames())) {
+            mesh_drop(old);
+            S.free_mesh.push_back(it->second);
+        } else {
+            S.meshes.emplace(Key{key.a, key.b | (uint64_t)(++S.mesh_gen) << 33}, it->second);
+        }
+        S.meshes.erase(it);
+    }
     uint32_t base = ~0u;
     const uint32_t pos = rd32(mesh + 0x0cu), npos = (rd32(mesh + 0x10u) - pos) / 12u;
     const uint32_t idx = rd32(mesh + 0x30u), nidx = (rd32(mesh + 0x34u) - idx) / 2u;
     const uint32_t skin = rd32(mesh + 0x24u), nskin = (rd32(mesh + 0x28u) - skin) / 0x18u;
     const uint32_t ch = mesh_channel(mesh, 0xd);
     const uint32_t chb = ch ? rd32(ch) : 0, chn = ch ? (rd32(ch + 4u) - chb) / 4u : 0;
-    bool ok = nidx >= nv && nv < 65536 && S.pool_used + nv <= POOL_VERTS && (!chn || chn >= nv);
+    bool ok = nidx >= nv && nv < 65536 && (!chn || chn >= nv);
     for (uint32_t i = 0; ok && i < nv; ++i) {
         const uint32_t pi = rd16(idx + i * 2u);
-        ok = pi < npos && pi < nskin;
+        ok = pi < npos && (rigid || pi < nskin);
     }
-    if (ok) {
-        base = S.pool_used;
-        S.pool_used += nv;
+    if (ok)
+        base = pool_take(nv);
+    if (base != ~0u) {
         for (uint32_t i = 0; i < nv; ++i) {
             uint32_t *v = S.pool.data() + (size_t)(base + i) * 16;
             const uint32_t pi = rd16(idx + i * 2u), r = recs + i * 0x14u, sk = skin + pi * 0x18u;
@@ -468,35 +571,38 @@ uint32_t mesh_pool(uint32_t mesh, uint32_t nv) {
             v[6] = rd32(r + 0xcu);
             v[7] = rd32(r + 0x10u);
             for (uint32_t k = 0; k < 4; ++k)
-                v[8 + k] = rd32(sk + k * 4u);
-            v[12] = rd32(sk + 0x10u);
-            v[13] = rd32(sk + 0x14u);
+                v[8 + k] = rigid ? 0 : rd32(sk + k * 4u);
+            v[12] = rigid ? 0 : rd32(sk + 0x10u);
+            v[13] = rigid ? 0 : rd32(sk + 0x14u);
             v[14] = chn ? rd32(chb + i * 4u) : 0;
             v[15] = chn ? 1 : 0;
         }
         kwrite(1, base * 64u, S.pool.data() + (size_t)base * 16, nv * 64u);
     }
-    S.meshes[key] = base;
-    return base;
+    uint32_t mi;
+    if (S.free_mesh.empty()) {
+        mi = (uint32_t)S.mesh.size();
+        S.mesh.emplace_back();
+    } else {
+        mi = S.free_mesh.back();
+        S.free_mesh.pop_back();
+    }
+    Mesh m;
+    m.base = base;
+    m.nv = nv;
+    m.used = d3d9_vfetch_frames();
+    m.print = ok && base == ~0u ? ~print : print; // no room now: tried again
+    S.mesh[mi] = m;
+    S.meshes[key] = mi;
+    return mi;
 }
 
 // ---- palettes ------------------------------------------------------------------
 
-constexpr uint32_t kPalBones[4] = {32, 64, 128, 256};
+constexpr uint32_t kPalBones[5] = {1, 32, 64, 128, 256};
 
-// The palettes of a bind's current version (float rows, then i16), shared by
-// the instance's parts; 0 when it cannot be had.
-uint32_t palette(uint32_t palf, uint32_t pali, uint32_t *nbones) {
-    const uint32_t fb = rd32(palf), nf = (rd32(palf + 4u) - fb) / 0x40u;
-    const uint32_t ib = rd32(pali), ni = (rd32(pali + 4u) - ib) / 0x18u;
-    if (!nf || nf != ni || nf > 256)
-        return 0;
-    *nbones = nf;
-    // A node's value is at +0x14 and its version at +0x10.
-    const Key key{(uint64_t)palf << 32 | rd32(palf - 4u), (uint64_t)pali << 32 | rd32(pali - 4u)};
-    auto it = S.pal_of.find(key);
-    if (it != S.pal_of.end())
-        return it->second;
+// Room for nf bones' palettes under key; 0 when there is none.
+uint32_t palette_new(const Key &key, uint32_t nf) {
     uint32_t cls = 0;
     while (kPalBones[cls] < nf)
         ++cls;
@@ -518,6 +624,26 @@ uint32_t palette(uint32_t palf, uint32_t pali, uint32_t *nbones) {
     Pal &pl = S.pals[p];
     pl.key = key;
     pl.refs = 0;
+    return p;
+}
+
+// The palettes of a bind's current version (float rows, then i16), shared by
+// the instance's parts; 0 when it cannot be had.
+uint32_t palette(uint32_t palf, uint32_t pali, uint32_t *nbones) {
+    const uint32_t fb = rd32(palf), nf = (rd32(palf + 4u) - fb) / 0x40u;
+    const uint32_t ib = rd32(pali), ni = (rd32(pali + 4u) - ib) / 0x18u;
+    if (!nf || nf != ni || nf > 256)
+        return 0;
+    *nbones = nf;
+    // A node's value is at +0x14 and its version at +0x10.
+    const Key key{(uint64_t)palf << 32 | rd32(palf - 4u), (uint64_t)pali << 32 | rd32(pali - 4u)};
+    auto it = S.pal_of.find(key);
+    if (it != S.pal_of.end())
+        return it->second;
+    const uint32_t p = palette_new(key, nf);
+    if (!p)
+        return 0;
+    Pal &pl = S.pals[p];
     uint32_t *w = S.heap.data() + pl.off;
     for (uint32_t b = 0; b < nf; ++b)
         for (uint32_t k = 0; k < 12; ++k)
@@ -529,6 +655,40 @@ uint32_t palette(uint32_t palf, uint32_t pali, uint32_t *nbones) {
     kwrite(2, pl.off * 4u, w, nf * 18u * 4u);
     S.pal_of[key] = p;
     return p;
+}
+
+// A rigid part's: its matrix (0x40 bytes, then the inverse's 0x40) as the one
+// bone, the normals' i16 rows as 0066e140 makes them. The caller's alone, so
+// its key is one no other gets.
+uint32_t palette_rigid(const X86 *c, uint32_t mat) {
+    static uint64_t serial;
+    const uint32_t p = palette_new(Key{0, ++serial}, 1);
+    if (!p)
+        return 0;
+    const Pal &pl = S.pals[p];
+    uint32_t *w = S.heap.data() + pl.off;
+    for (uint32_t k = 0; k < 12; ++k)
+        w[k] = rd32(mat + k * 4u);
+    static const uint8_t at[12] = {0x28, 0x14, 0x00, 0xff, 0x08, 0x24, 0x10, 0xff, 0x18, 0x04, 0x20, 0xff};
+    int32_t v[12];
+    for (int k = 0; k < 12; ++k)
+        v[k] = at[k] == 0xff ? 0 : fistp(c, rdf(mat + 0x40u + at[k]) * 2048.0f);
+    for (int k = 0; k < 6; ++k)
+        w[12 + k] = pack2(v[k * 2], v[k * 2 + 1]);
+    kwrite(2, pl.off * 4u, w, 18u * 4u);
+    S.pal_of[pl.key] = p;
+    return p;
+}
+
+// 0066efe0 of the matrix less the identity, under the game's threshold: the
+// part stands where its mesh does.
+bool rigid_at_rest(uint32_t mat) {
+    float s = 0.0f;
+    for (uint32_t k = 0; k < 16; ++k) {
+        const float m = k % 5u ? rdf(mat + k * 4u) : rdf(mat + k * 4u) - 1.0f;
+        s = m * m + s;
+    }
+    return 9.999999747378752e-05f > s;
 }
 
 // ---- the part record -----------------------------------------------------------
@@ -600,6 +760,17 @@ void light_words(const X86 *c, const Box &b, uint32_t l, uint32_t *out) {
     out[3] = pack2(fistp(c, cx * 32767.0f), 0);
 }
 
+// The same light for a rigid part, whose vertices work out their own vectors.
+void light_rigid(const X86 *c, uint32_t l, uint32_t *out) {
+    out[0] = rd32(l);
+    out[1] = rd32(l + 4u);
+    out[2] = rd32(l + 8u);
+    const float r = rdf(l + 0xcu);
+    out[3] = fbits(r * r);
+    out[4] = pack2(fistp(c, rdf(l + 0x18u) * 32767.0f), fistp(c, rdf(l + 0x14u) * 32767.0f));
+    out[5] = pack2(fistp(c, rdf(l + 0x10u) * 32767.0f), 0);
+}
+
 // 0068fc20 at the box's centre, as 0068ef30 calls it for a skinned part: the
 // two alpha bytes (TANGENT0's from layer B, TANGENT1's from layer A).
 uint32_t part_alpha(X86 *c, uint32_t E, uint32_t L, uint32_t part, const Box &b) {
@@ -641,7 +812,7 @@ uint32_t part_alpha(X86 *c, uint32_t E, uint32_t L, uint32_t part, const Box &b)
 
 // The part's record, or 0 with why[] counted; the palettes taken.
 uint32_t part_record(X86 *c, uint32_t E, uint32_t L, uint32_t part, uint32_t mesh, uint32_t nv,
-                     uint32_t palf, uint32_t pali, int *why) {
+                     uint32_t palf, uint32_t pali, uint32_t mat, int *why) {
     const uint32_t s = part + 0x24u;
     if (rd8(s)) {
         *why = 2;
@@ -651,6 +822,19 @@ uint32_t part_record(X86 *c, uint32_t E, uint32_t L, uint32_t part, uint32_t mes
     if (!baked && rd32(part + 0x50u) == rd32(L + 0x30u)) {
         *why = 3; // the game would take its cached colours
         return 0;
+    }
+    if (mat) {
+        // What the game does position by position for a part that is not
+        // skinned: the fog.
+        // The colours it keeps for one (0068ef30, the part's +0x25 clear) are
+        // those of a light context's version it has already filled the part
+        // under; a fill comes with a new version each time (none of 217,000
+        // on the map, in a town and in battle found its own again), and
+        // check mode counts it as "light cache" if one ever does.
+        if ((int32_t)rd32(L + 0x3cu) >= 2) {
+            *why = 9;
+            return 0;
+        }
     }
     const Box b = part_box(part);
     uint32_t lights[H5_PART_MAXLIGHTS];
@@ -677,20 +861,25 @@ uint32_t part_record(X86 *c, uint32_t E, uint32_t L, uint32_t part, uint32_t mes
                 lights[ns + nd++] = l;
             }
     }
-    const uint32_t pool = mesh_pool(mesh, nv);
-    if (pool == ~0u) {
-        *why = 1;
+    if (mat && ns + nd > H5_PART_MAXRIGID) {
+        *why = 8;
         return 0;
     }
-    uint32_t nbones = 0;
-    const uint32_t p = palette(palf, pali, &nbones);
-    if (!p) {
-        *why = 6;
+    const uint32_t mi = mesh_pool(mesh, nv, mat != 0);
+    const uint32_t pool = S.mesh[mi].base;
+    if (pool == ~0u) {
+        *why = 1;
         return 0;
     }
     release_frees();
     if (S.free_slots.empty()) {
         *why = 5;
+        return 0;
+    }
+    uint32_t nbones = 1;
+    const uint32_t p = mat ? palette_rigid(c, mat) : palette(palf, pali, &nbones);
+    if (!p) {
+        *why = 6;
         return 0;
     }
     const uint32_t slot = S.free_slots.back();
@@ -699,6 +888,9 @@ uint32_t part_record(X86 *c, uint32_t E, uint32_t L, uint32_t part, uint32_t mes
     sl.used = true;
     sl.refs = 0;
     sl.pal = p;
+    sl.mesh = mi;
+    S.mesh[mi].refs++;
+    S.mesh[mi].used = d3d9_vfetch_frames();
     sl.gen = ++S.gen;
     S.pals[p].refs++;
     uint32_t *r = S.heap.data() + (size_t)slot * H5_PART_WORDS;
@@ -717,6 +909,8 @@ uint32_t part_record(X86 *c, uint32_t E, uint32_t L, uint32_t part, uint32_t mes
         flags |= H5_FLAG_STATIC;
     if (nd)
         flags |= H5_FLAG_DYN;
+    if (mat)
+        flags |= H5_FLAG_RIGID;
     r[H5_PART_FLAGS] = flags;
     r[H5_PART_NLIGHT] = ns | nd << 8;
     for (uint32_t k = 0; k < 2; ++k) {
@@ -735,8 +929,12 @@ uint32_t part_record(X86 *c, uint32_t E, uint32_t L, uint32_t part, uint32_t mes
         r[H5_PART_SEC] = pack2(fistp(c, t[2] * 16384.0f), fistp(c, t[1] * 16384.0f));
         r[H5_PART_SEC + 1] = pack2(fistp(c, t[0] * 16384.0f), 0);
     }
-    for (uint32_t j = 0; j < ns + nd; ++j)
-        light_words(c, b, lights[j], r + H5_PART_LIGHTS + j * 4u);
+    for (uint32_t j = 0; j < ns + nd; ++j) {
+        if (mat)
+            light_rigid(c, lights[j], r + H5_PART_LIGHTS + j * 6u);
+        else
+            light_words(c, b, lights[j], r + H5_PART_LIGHTS + j * 4u);
+    }
     r[H5_PART_ALPHA] = part_alpha(c, E, L, part, b);
     kwrite(2, slot * H5_PART_WORDS * 4u, r, H5_PART_WORDS * 4u);
     return slot;
@@ -744,8 +942,19 @@ uint32_t part_record(X86 *c, uint32_t E, uint32_t L, uint32_t part, uint32_t mes
 
 // ---- the part fill -------------------------------------------------------------
 
+// RECOMP_HOMM5_GPU_RIGID=0: the rigid parts stay the CPU's.
+bool rigid_on() {
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("RECOMP_HOMM5_GPU_RIGID");
+        on = !v || v[0] != '0';
+    }
+    return on != 0;
+}
+
 struct Part {
     uint32_t mesh = 0, nv = 0, palf = 0, pali = 0;
+    uint32_t mat = 0; // a rigid part's matrix, 0 for a skinned one
 };
 
 // What 0066e4d0 reads before it skins: the mesh, a skinned part's palettes.
@@ -758,7 +967,7 @@ bool part_probe(X86 *c, uint32_t part, Part *p, int *why) {
         return false;
     }
     const uint32_t rb = rd32(mesh + 0x18u), re = rd32(mesh + 0x1cu);
-    if (rb == re || rd32(mesh + 0x24u) == rd32(mesh + 0x28u)) {
+    if (rb == re) {
         *why = 1;
         return false;
     }
@@ -770,12 +979,24 @@ bool part_probe(X86 *c, uint32_t part, Part *p, int *why) {
     static std::unordered_map<uint32_t, bool> skinned;
     const uint32_t vt = rd32(part);
     auto it = skinned.find(vt);
-    if (it == skinned.end()) {
+    uint32_t type = 2;
+    if (it == skinned.end() || !it->second) {
         c->r[R_ECX] = part;
-        it = skinned.emplace(vt, guest_call(c, rd32(vt + 0x1cu)) == 2).first;
+        type = guest_call(c, rd32(vt + 0x1cu));
+        if (it == skinned.end())
+            skinned.emplace(vt, type == 2);
     }
-    if (!it->second) {
+    if (type == 1 && rigid_on()) {
+        c->r[R_ECX] = part;
+        p->mat = guest_call(c, rd32(vt + 0x20u));
+        return p->mat != 0;
+    }
+    if (type != 2) {
         *why = 0;
+        return false;
+    }
+    if (rd32(mesh + 0x24u) == rd32(mesh + 0x28u)) {
+        *why = 1;
         return false;
     }
     c->r[R_ECX] = part;
@@ -797,7 +1018,16 @@ void ret_from(X86 *c, uint32_t E, uint32_t ret_exp, uint32_t eax, uint32_t pop) 
         recomp_return(c);
 }
 
-// The game's 8 words of a vertex compared with this file's.
+// The largest difference between two colours' bytes.
+int steps(uint32_t a, uint32_t b) {
+    int d = 0;
+    for (int k = 0; k < 32; k += 8)
+        d = std::max(d, std::abs((int)((a >> k) & 0xffu) - (int)((b >> k) & 0xffu)));
+    return d;
+}
+
+// The game's 8 words of a vertex compared with this file's. A rigid part's
+// lit colours may be one step off (h5_point_rigid's reciprocals).
 void compare(uint32_t dst, uint32_t nv, uint32_t slot) {
     bool bad = false;
     for (uint32_t i = 0; i < nv; ++i) {
@@ -819,9 +1049,13 @@ void compare(uint32_t dst, uint32_t nv, uint32_t slot) {
             st.bad_nrm++, bad = true;
         if (rd32(g + 0x10u) != w[4] || rd32(g + 0x14u) != w[5])
             st.bad_uv++, bad = true;
-        if (t0 != w[6])
+        const uint32_t *rec = S.heap.data() + (size_t)slot * H5_PART_WORDS;
+        const int tol = (rec[H5_PART_FLAGS] & H5_FLAG_RIGID) && rec[H5_PART_NLIGHT] ? 1 : 0;
+        if (t0 != w[6] || t1 != w[7])
+            st.near++;
+        if (steps(t0, w[6]) > tol)
             st.bad_t0++, bad = true;
-        if (t1 != w[7])
+        if (steps(t1, w[7]) > tol)
             st.bad_t1++, bad = true;
         if (bad && st.bad_parts < 12 && i < 2)
             fprintf(stderr,
@@ -846,15 +1080,15 @@ void report() {
     fprintf(stderr,
             "[gpu-skin] parts %llu: gpu %llu, cpu %llu (", (unsigned long long)st.parts,
             (unsigned long long)st.gpu_parts, (unsigned long long)st.cpu_parts);
-    for (int k = 0; k < 8; ++k)
+    for (int k = 0; k < 12; ++k)
         if (st.why[k])
             fprintf(stderr, "%s %llu, ", kWhy[k], (unsigned long long)st.why[k]);
     fprintf(stderr,
             "); checked %llu vertices: parts differing %llu, pos %llu (max %.2g), normal %llu, uv %llu, t0 %llu, "
-            "t1 %llu; gpu checked %llu, differing %llu (+%llu as the cpu, %llu moved); staged copies %llu, refilled %llu; pool %u of %u, records %zu free\n",
+            "t1 %llu (%llu colours not the same); gpu checked %llu, differing %llu (+%llu as the cpu, %llu moved); staged copies %llu, refilled %llu; pool %u of %u, records %zu free\n",
             (unsigned long long)st.verts, (unsigned long long)st.bad_parts, (unsigned long long)st.bad_pos,
             st.max_pos, (unsigned long long)st.bad_nrm, (unsigned long long)st.bad_uv,
-            (unsigned long long)st.bad_t0, (unsigned long long)st.bad_t1, (unsigned long long)st.gpu_verts,
+            (unsigned long long)st.bad_t0, (unsigned long long)st.bad_t1, (unsigned long long)st.near, (unsigned long long)st.gpu_verts,
             (unsigned long long)st.gpu_bad, (unsigned long long)st.gpu_bad_ref, (unsigned long long)st.gpu_moved, (unsigned long long)st.staged, (unsigned long long)st.restaged, S.pool_used, POOL_VERTS, S.free_slots.size());
 }
 
@@ -902,7 +1136,7 @@ void gpu_visit(const uint32_t *w, uint32_t count, uint32_t done_tag, void *) {
                     }
                 };
                 save("map.bin", S.map.data(), S.map.size() * 4);
-                save("pool.bin", S.pool.data(), (size_t)S.pool_used * 64);
+                save("pool.bin", S.pool.data(), (size_t)POOL_VERTS * 64);
                 save("heap.bin", S.heap.data(), S.heap.size() * 4);
                 save("tab.bin", S.tab.data(), S.tab.size() * 4);
                 save("gpu.bin", w, (size_t)count * 4);
@@ -954,7 +1188,7 @@ void homm5_skin_part_fill(X86 *c) {
     Part p;
     uint32_t slot = 0;
     if (setup(base) && bound(base) && base == S.base && part_probe(c, part, &p, &why))
-        slot = part_record(c, E, rd32(ctx), part, p.mesh, p.nv, p.palf, p.pali, &why);
+        slot = part_record(c, E, rd32(ctx), part, p.mesh, p.nv, p.palf, p.pali, p.mat, &why);
     c->r[R_ECX] = ctx;
     c->r[R_ESP] = E;
     c->ret_expect = ret_exp;
@@ -970,6 +1204,8 @@ void homm5_skin_part_fill(X86 *c) {
     if (mode == CHECK || (mode == GPUCHECK && dst != vb)) {
         H5SKIN_FILL_ORIG(c);
         compare(dst, p.nv, slot);
+        if (p.mat && (rd8(flag) != 0) != rigid_at_rest(p.mat))
+            fprintf(stderr, "[gpu-skin] a rigid part's rest flag differs\n");
         S.slots[slot].refs = 1; // freed at once
         slot_unref(slot, 1);
         report();
@@ -995,7 +1231,7 @@ void homm5_skin_part_fill(X86 *c) {
         wr32(dst + 16u, 1); // holds a reference, dropped at its first copy
         S.slots[slot].refs++;
     }
-    wr8(flag, 0);
+    wr8(flag, p.mat && rigid_at_rest(p.mat));
     ret_from(c, E, ret_exp, p.nv, 0x10);
 }
 

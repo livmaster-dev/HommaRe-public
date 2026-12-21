@@ -50,6 +50,8 @@
 #define H5_FN static inline
 typedef int h5_i32;
 typedef uint h5_u32;
+#define H5_ROUND(x) rint(x)
+#define H5_RSQRT(x) (1.0f / sqrt(x))
 static inline float h5_f(h5_u32 w) { return as_type<float>(w); }
 static inline h5_u32 h5_w(float f) { return as_type<h5_u32>(f); }
 #elif defined(VULKAN)
@@ -67,9 +69,12 @@ static inline h5_u32 h5_w(float f) { return as_type<h5_u32>(f); }
 #define H5_FN
 #define h5_i32 int
 #define h5_u32 uint
+#define H5_ROUND(x) roundEven(x)
+#define H5_RSQRT(x) (1.0f / sqrt(x))
 float h5_f(h5_u32 w) { return uintBitsToFloat(w); }
 h5_u32 h5_w(float f) { return floatBitsToUint(f); }
 #else
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 #define H5_PTR const h5_u32 *
@@ -83,6 +88,8 @@ h5_u32 h5_w(float f) { return floatBitsToUint(f); }
 #define H5_U32(x) ((h5_u32)(x))
 #define H5_PRECISE
 #define H5_FN static inline
+#define H5_ROUND(x) nearbyintf(x)
+#define H5_RSQRT(x) (1.0f / sqrtf(x))
 typedef int32_t h5_i32;
 typedef uint32_t h5_u32;
 static inline float h5_f(h5_u32 w) {
@@ -112,8 +119,10 @@ static inline h5_u32 h5_w(float f) {
 #define H5_PART_SEC 16      /* +0x18, or C0 x tint (the part's +0x2a) */
 #define H5_PART_DIR 18      /* +0x20 */
 #define H5_PART_BIAS 20     /* +0x28 */
-#define H5_PART_LIGHTS 24   /* 4 words a light: vector (4 i16), colour (4 i16) */
+#define H5_PART_LIGHTS 24   /* 4 words a light: vector (4 i16), colour (4 i16);
+                             * a rigid part's 6: position, radius squared (floats), colour */
 #define H5_PART_MAXLIGHTS 16
+#define H5_PART_MAXRIGID 12
 #define H5_PART_WORDS 96
 
 #define H5_FLAG_BAKED 1u    /* the part's +0x26: baked colours */
@@ -121,6 +130,7 @@ static inline h5_u32 h5_w(float f) {
 #define H5_FLAG_CH13 4u     /* the mesh has colour channel 0xd */
 #define H5_FLAG_STATIC 8u   /* a static light passed the box test */
 #define H5_FLAG_DYN 16u     /* a dynamic one did */
+#define H5_FLAG_RIGID 32u   /* one matrix, no weights: the lights by position */
 
 #define H5_TAB_RSQRT 0      /* word offset of the rsqrt table in TAB */
 #define H5_TAB_CBRT 8192    /* word offset of the cube-root table */
@@ -252,6 +262,35 @@ H5_FN void h5_point(h5_u32 nrm, H5_PTR part, h5_u32 first, h5_u32 count, H5_OUT(
     }
 }
 
+/* 0068f5e0 and 0068f990, a rigid part's lights: the vector to each light from
+ * the vertex itself, on the turned normal. The game takes the reciprocals
+ * from RCPSS and RSQRTSS, 12 bits that differ from one processor to another. */
+H5_FN void h5_point_rigid(h5_u32 nrm, float x, float y, float z, H5_PTR part, h5_u32 first, h5_u32 count,
+                          H5_OUT(h5_i32, acc, 3)) {
+    acc[0] = acc[1] = acc[2] = 0;
+    for (h5_u32 j = 0u; j < count; ++j) {
+        H5_PTR l = part + H5_PART_LIGHTS + (first + j) * 6u;
+        const float dx = h5_f(H5_HEAP_AT(l, 0u)) - x;
+        const float dy = h5_f(H5_HEAP_AT(l, 1u)) - y;
+        const float dz = h5_f(H5_HEAP_AT(l, 2u)) - z;
+        const float r2 = h5_f(H5_HEAP_AT(l, 3u));
+        const float l2 = dz * dz + dy * dy + dx * dx;
+        if (!(l2 < r2) || !(l2 > 0.0f))
+            continue; /* too far: a vector of zeros */
+        const float a = (r2 - l2) * (8191.0f / r2) * H5_RSQRT(l2) * (1.0f / (l2 * (64.0f / r2) + 0.25f));
+        const h5_i32 vz = h5_sat16(H5_I32(H5_ROUND(dz * a)));
+        const h5_i32 vy = h5_sat16(H5_I32(H5_ROUND(dy * a)));
+        const h5_i32 vx = h5_sat16(H5_I32(H5_ROUND(dx * a)));
+        h5_i32 d = h5_s16(H5_I32((nrm & 0xffu) * 257u) - 0x8000) * vz +
+                   h5_s16(H5_I32(((nrm >> 8) & 0xffu) * 257u) - 0x8000) * vy +
+                   h5_s16(H5_I32(((nrm >> 16) & 0xffu) * 257u) - 0x8000) * vx;
+        d = h5_sat16(d >> 15);
+        d = d > 0 ? d : 0;
+        for (h5_u32 k = 0u; k < 3u; ++k)
+            acc[k] = h5_sat16(acc[k] + h5_sat16((d * h5_word(l + 4u, k) + 0x1000) >> 13));
+    }
+}
+
 /* 00586180: a colour lifted to "gamma 3", the light added, back through the
  * cube-root table. */
 H5_FN h5_u32 h5_combine(h5_u32 c, H5_IN(h5_i32, acc, 3), H5_TPTR tab) {
@@ -323,12 +362,18 @@ H5_FN void h5_skin_vertex(h5_u32 m, H5_PTR pool, H5_PTR heap, H5_TPTR tab, H5_OU
         const h5_u32 ns = nl & 0xffu, nd = (nl >> 8) & 0xffu;
         h5_i32 acc[3];
         if ((flags & H5_FLAG_STATIC) != 0u) {
-            h5_point(rec, part, 0u, ns, acc);
+            if ((flags & H5_FLAG_RIGID) != 0u)
+                h5_point_rigid(nrm, p[0], p[1], p[2], part, 0u, ns, acc);
+            else
+                h5_point(rec, part, 0u, ns, acc);
             o[0] = h5_combine(o[0], acc, tab);
             o[1] = h5_combine(o[1], acc, tab);
         }
         if ((flags & H5_FLAG_DYN) != 0u) {
-            h5_point(rec, part, ns, nd, acc);
+            if ((flags & H5_FLAG_RIGID) != 0u)
+                h5_point_rigid(nrm, p[0], p[1], p[2], part, ns, nd, acc);
+            else
+                h5_point(rec, part, ns, nd, acc);
             o[0] = h5_combine(o[0], acc, tab);
             o[1] = h5_combine(o[1], acc, tab);
         }
