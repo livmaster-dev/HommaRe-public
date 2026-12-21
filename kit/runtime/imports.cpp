@@ -533,6 +533,16 @@ bool imports_dispatch(X86 *c, uint32_t target) {
 // ---------------------------------------------------------------------------
 // Calling guest code from a shim.
 // ---------------------------------------------------------------------------
+// The pair that leaves the signal mask alone: a callback never ends inside a
+// signal handler, and Android's and macOS's setjmp ask the kernel for the mask
+// every time (2% of the game thread in a battle with many moving parts).
+#ifdef _WIN32
+#define CALLBACK_SETJMP setjmp
+#define CALLBACK_LONGJMP longjmp
+#else
+#define CALLBACK_SETJMP _setjmp
+#define CALLBACK_LONGJMP _longjmp
+#endif
 namespace {
 struct Callback {
     X86 *cpu;
@@ -580,7 +590,7 @@ void recomp_callback_return(X86 *c) {
         return;
     mods_hooks_unwind_to_esp(call->return_sp);
     recomp_profile_truncate(call->profile_depth);
-    longjmp(call->env, 1);
+    CALLBACK_LONGJMP(call->env, 1);
 }
 
 uint32_t guest_call(X86 *c, uint32_t fn, const uint32_t *args, int nargs) {
@@ -603,7 +613,7 @@ uint32_t guest_call(X86 *c, uint32_t fn, const uint32_t *args, int nargs) {
     // its own mode back however the callback ends.
     const unsigned caller_rc = recomp_host_rc();
     recomp_fp_guest(c);
-    if (!setjmp(call->env))
+    if (!CALLBACK_SETJMP(call->env))
         recomp_run(c, fn);
     if (recomp_host_rc() != caller_rc)
         recomp_host_set_rc(caller_rc);
