@@ -1376,7 +1376,20 @@ class VkRenderer final : public D9Backend {
             return true;
         if (cur_ && cur_->serial <= mark)
             flush(); // D3DGETDATA_FLUSH: the frame the mark is in goes to the GPU
-        return false;
+        // A game asks in a loop until the answer is yes, a core at full clock for as long as the GPU
+        // takes. From the second question on, the answer waits for the GPU's next frame, 2 ms at most.
+        // RECOMP_D3D9_EVENT_WAIT=0: every question is answered at once.
+        static const bool wait = [] {
+            const char *v = recomp_env("D3D9_EVENT_WAIT");
+            return !v || v[0] != '0';
+        }();
+        if (wait && asked_ == mark && !in_flight_.empty()) {
+            dev_->wait_submitted();
+            vkWaitForFences(vk_, 1, &in_flight_.front()->fence, VK_TRUE, 2000000);
+            poll();
+        }
+        asked_ = mark;
+        return completed_ >= mark;
     }
     int query_result(uint32_t id, uint32_t *count) override {
         auto it = queries_.find(id);
@@ -3830,6 +3843,7 @@ class VkRenderer final : public D9Backend {
     std::deque<Frame *> in_flight_;
     Frame *cur_ = nullptr;
     uint64_t serial_ = 0, completed_ = 0;
+    uint64_t asked_ = 0; // event_done: the mark last asked about
     std::vector<Grave> graves_;
 
     bool in_pass_ = false;
