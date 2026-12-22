@@ -46,6 +46,7 @@ const char *const kCommandPanel = "host.touch/hotkeys";
 // The 3D's share of the screen's rows on a touch device (0 automatic, 1
 // native, 2 0.75, 3 0.6, 4 0.5; mods/display_settings.cpp), upscaled.
 const char *const kRenderQuality = "host.display/render_quality";
+const char *const kShadows = "host.display/shadows";
 const char *const kNativeTouch = "host.touch/native";
 
 // The startup videos (video/intro.xml, and intro_a1.xml for the expansions)
@@ -223,6 +224,7 @@ Model::Model(Config config, const std::string &modules, const std::string &known
     native_menus_ = setting(kNativeMenus, 2) == 1;
     command_panel_ = setting(kCommandPanel, 1) != 0;
     render_quality_ = std::clamp(int(setting(kRenderQuality, 0)), 0, 4);
+    shadows_ = std::clamp(int(setting(kShadows, 0)), 0, 2);
     native_touch_ = setting(kNativeTouch, 0) != 0;
     // RECOMP_LAUNCHER_PICK=<game id>: an unattended run's choice.
     const std::string picked = env("RECOMP_LAUNCHER_PICK");
@@ -561,6 +563,11 @@ void Model::set_native_menus(bool on) {
 void Model::set_render_quality(int value) {
     if (store(kRenderQuality, value))
         render_quality_ = value;
+}
+
+void Model::set_shadows(int value) {
+    if (store(kShadows, value))
+        shadows_ = value;
 }
 
 void Model::set_command_panel(bool on) {

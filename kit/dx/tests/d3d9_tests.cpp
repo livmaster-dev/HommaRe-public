@@ -992,6 +992,53 @@ static void test_ps1_texture_matrix() {
     }
 }
 
+// The shadow receivers' comparison (soft_shadow_of): found in the program that has all three of its
+// steps, and only there; without soft_shadow the shader is the one it always was.
+static void test_soft_shadow() {
+    const std::vector<uint32_t> receiver = {
+        0xffff0101u, 0x42u, 0xb00f0000u, 0x42u, 0xb00f0001u, 0x40u, 0xb00f0002u,
+        0x05u, 0x82170000u, 0x90e40000u, 0xb0e40000u,                    // mul_x4_sat r0.xyz, v0, t0
+        0x40000002u, 0x82180000u, 0xb0e40001u, 0xb1aa0002u,              // + add_x4_sat r0.w, t1, -t2.z
+        0x05u, 0x82170001u, 0x90e40001u, 0xb0e40000u,                    // mul_x4_sat r1.xyz, v1, t0
+        0x40000002u, 0x80080000u, 0xa0e40004u, 0x80e40000u,              // + add r0.w, c4, r0
+        0x12u, 0x80070001u, 0xb0e40001u, 0x80e40001u, 0x80e40000u,       // lrp r1.xyz, t1, r1, r0
+        0x50u, 0x80070000u, 0x80ff0000u, 0x80e40000u, 0x80e40001u,       // cnd r0.xyz, r0.w, r0, r1
+        0x40000005u, 0x80080000u, 0xb0ff0000u, 0x90ff0000u, 0x0000ffffu}; // + mul r0.w, t0.w, v0.w
+    const auto changed = [&](size_t at, uint32_t token) {
+        std::vector<uint32_t> t = receiver;
+        t[at] = token;
+        return t;
+    };
+    // The difference as it is, some other use of an alpha; a choice by r1.w, which nothing compared.
+    const std::vector<uint32_t> unsaturated = changed(12, 0x80080000u), other_choice = changed(30, 0x80ff0001u);
+    for (const auto *tokens : {&receiver, &unsaturated, &other_choice}) {
+        std::vector<uint8_t> bytes(tokens->size() * 4);
+        memcpy(bytes.data(), tokens->data(), bytes.size());
+        const d9sh::Program &p = d9sh::program_for(bytes);
+        CHECK(p.ok && p.pixel && p.major == 1);
+        d9msl::SoftShadow found;
+        const bool is = d9msl::soft_shadow_of(p, &found);
+        CHECK(is == (tokens == &receiver));
+        CHECK(!is || (found.diff == 4 && found.bias == 6 && found.choice == 8 && found.constant == 4));
+        d9msl::PixelVariant plain, soft, wide, untested;
+        untested.no_alpha_test = true;
+        CHECK(plain.key() != untested.key());
+        std::string u, u0;
+        CHECK(d9glsl::pixel_source(p, untested, &u, &u0) && u.find("discard") == std::string::npos);
+        CHECK(d9glsl::pixel_source(p, plain, &u, &u0) && u.find("discard") != std::string::npos);
+        soft.soft_shadow = 1;
+        wide.soft_shadow = 2;
+        CHECK(plain.key() != soft.key() && soft.key() != wide.key());
+        std::string a, b, c, why;
+        CHECK(d9glsl::pixel_source(p, plain, &a, &why) && a.find("d9_soft_shadow") == std::string::npos);
+        CHECK(d9glsl::pixel_source(p, soft, &b, &why) && (b.find("d9_soft_shadow(tx1") != std::string::npos) == is);
+        CHECK(d9glsl::pixel_source(p, wide, &c, &why) && (b != c) == is && (a != b) == is);
+        // Only GLSL has the softer comparison; the others take the variant and draw as before.
+        std::string m0, m1;
+        CHECK(d9msl::pixel_source(p, plain, &m0, &why) && d9msl::pixel_source(p, soft, &m1, &why) && m0 == m1);
+    }
+}
+
 // DXT blocks as ASTC (dxt_astc.h): the bytes that Apple's GPU decodes to the DXT colours, within 1.
 static void test_dxt_astc() {
     const uint8_t four[8] = {0x34, 0xe2, 0x1f, 0x08, 0x1b, 0x2d, 0xb4, 0xe4};
@@ -1350,6 +1397,7 @@ int main(int argc, char **argv) {
     test_state_getters_and_readback(dev);
     test_ffp_programs();
     test_ps1_texture_matrix();
+    test_soft_shadow();
     test_dxt_astc();
     test_ffp_device(dev);
     const uint32_t bound = make_volume(dev);

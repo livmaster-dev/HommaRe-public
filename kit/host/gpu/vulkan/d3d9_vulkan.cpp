@@ -745,6 +745,16 @@ class VkRenderer final : public D9Backend {
             width = std::max<uint32_t>(1, (uint32_t)std::lround(width * t.scale));
             height = std::max<uint32_t>(1, (uint32_t)std::lround(height * t.scale));
         }
+        // The game's shadow map (and the copy of it that keeps what stands
+        // still) at twice the size: the only square colour targets this large.
+        // Its depth buffer follows by itself (fitted_depth).
+        if (target && !depth && shadow_quality() > 1 && t.scale == 1.0f && d.kind == HOST_D9_TEX_2D &&
+            d.width == d.height && d.width >= 1024 && !(d.width & (d.width - 1)) && d.levels == 1 &&
+            (d.width != base_cols_ || d.height != base_rows_) &&
+            d.width * 2 <= props_.limits.maxImageDimension2D) {
+            t.scale = 2.0f;
+            width = height = d.width * 2;
+        }
         uint32_t max_levels = 1;
         for (uint32_t s = std::max(width, height); s > 1; s >>= 1)
             ++max_levels;
@@ -1044,6 +1054,10 @@ class VkRenderer final : public D9Backend {
                 if (bound[s] && bound[s]->desc.kind == HOST_D9_TEX_CUBE)
                     variant.cube_mask |= (uint16_t)(1u << s);
             variant.projected_mask = (uint16_t)d.projected_mask;
+            // The softer shadows, in the shaders that compare with a map drawn this frame.
+            if (shadow_quality() && bound[1] && (bound[1]->desc.usage & HOST_D9_USAGE_RENDERTARGET) &&
+                d9msl::soft_shadow_of(pp, nullptr))
+                variant.soft_shadow = shadow_quality() > 2 ? 2 : 1;
         }
         const uint32_t *rs = d.render_state;
         // D3DCMP_ALWAYS, or an alpha of at least none.
@@ -3872,6 +3886,16 @@ class VkRenderer final : public D9Backend {
     EncoderState es_;
 
     bool scale_chosen_ = false;
+    // mods_shadow_quality; RECOMP_D3D9_SHADOWS 0..2 overrides it, 3 also takes the wider kernel.
+    // Read when the game first draws or makes a texture: the renderer is there before the settings are.
+    int shadow_quality() {
+        if (shadow_quality_ < 0) {
+            const char *v = recomp_env("D3D9_SHADOWS");
+            shadow_quality_ = v && *v ? std::clamp(atoi(v), 0, 3) : mods_shadow_quality();
+        }
+        return shadow_quality_;
+    }
+    int shadow_quality_ = -1;
     uint32_t base_rows_ = 0;
     uint32_t base_cols_ = 0;      // the back buffer's width, beside base_rows_
     uint32_t last_presented_ = 0; // the back buffer, as Present names it

@@ -1682,6 +1682,54 @@
    "pl": "Wydajność",
    "zh-Hans": "性能优先"
   },
+  "shadows": {
+   "en": "Shadows",
+   "ru": "Тени",
+   "cs": "Stíny",
+   "de": "Schatten",
+   "es": "Sombras",
+   "fr": "Ombres",
+   "it": "Ombre",
+   "hu": "Árnyékok",
+   "pl": "Cienie",
+   "zh-Hans": "阴影"
+  },
+  "shadowsOriginal": {
+   "en": "Original",
+   "ru": "Как в оригинале",
+   "cs": "Původní",
+   "de": "Original",
+   "es": "Originales",
+   "fr": "D’origine",
+   "it": "Originali",
+   "hu": "Eredeti",
+   "pl": "Oryginalne",
+   "zh-Hans": "原版"
+  },
+  "shadowsSoft": {
+   "en": "Soft",
+   "ru": "Мягкие",
+   "cs": "Měkké",
+   "de": "Weich",
+   "es": "Suaves",
+   "fr": "Douces",
+   "it": "Morbide",
+   "hu": "Lágy",
+   "pl": "Miękkie",
+   "zh-Hans": "柔和"
+  },
+  "shadowsDetailed": {
+   "en": "Soft, detailed",
+   "ru": "Мягкие и чёткие",
+   "cs": "Měkké a detailní",
+   "de": "Weich, detailliert",
+   "es": "Suaves y detalladas",
+   "fr": "Douces et détaillées",
+   "it": "Morbide e dettagliate",
+   "hu": "Lágy, részletes",
+   "pl": "Miękkie i szczegółowe",
+   "zh-Hans": "柔和且精细"
+  },
   "installerOnPhone": {
    "en": "The GOG installer can only be unpacked on a Mac for now. Install the game there (or on Windows) and add the installed game's folder here.",
    "ru": "Распаковать GOG-инсталлятор пока можно только на Mac. Установите игру там (или в Windows) и добавьте сюда папку установленной игры.",

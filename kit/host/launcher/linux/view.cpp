@@ -1372,6 +1372,10 @@ std::vector<Row> setting_rows(Model &m) {
          m.skip_intro() ? 1 : 0,
          [&m](int i) { m.set_skip_intro(i == 1); },
          Game},
+        {t("shadows"),
+         {t("shadowsOriginal"), t("shadowsSoft"), t("shadowsDetailed")},
+         m.shadows(),
+         [&m](int i) { m.set_shadows(i); }},
     };
     if (m.touch()) {
         rows.push_back({t("battleCells"),

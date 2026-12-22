@@ -157,6 +157,11 @@ class Model {
         return render_quality_;
     }
     void set_render_quality(int value);
+    // host.display/shadows: 0 the game's own, 1 soft, 2 soft and detailed.
+    int shadows() const {
+        return shadows_;
+    }
+    void set_shadows(int value);
     // host.touch/hotkeys: the game's commands on the control panel.
     bool command_panel() const {
         return command_panel_;
@@ -285,6 +290,7 @@ class Model {
     bool touch_ = false, battle_cells_ = true, native_menus_ = false;
     bool command_panel_ = true, native_touch_ = false;
     int render_quality_ = 0;
+    int shadows_ = 0;
     int phone_interface_ = 1;
 
     // launcher.json: the remembered folders and the last game.

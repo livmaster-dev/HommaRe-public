@@ -51,6 +51,9 @@ int mods_energy_saving(void);
  * screen's own, 2 quality (3/4), 3 balanced (0.6), 4 performance (1/2). */
 float mods_render_fraction(int rows);
 int mods_render_quality(void);
+/* Shadows (host.display/shadows), for renderers that can: 0 as the game draws
+ * them, 1 soft edges, 2 soft edges on a shadow map of twice the size. */
+int mods_shadow_quality(void);
 /* The choice from a game's own menu, saved for the next start. */
 void mods_set_render_quality(int choice);
 int mods_display_overlay(void);  /* 0 off, 1 counters, 2 frame-time graph */

@@ -229,6 +229,9 @@ __attribute__((weak)) int mods_energy_saving() {
 __attribute__((weak)) float mods_render_fraction(int) {
     return 1.0f;
 }
+__attribute__((weak)) int mods_shadow_quality() {
+    return 0;
+}
 __attribute__((weak)) int mods_render_quality() {
     return 0;
 }
