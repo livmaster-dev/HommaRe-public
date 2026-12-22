@@ -294,6 +294,15 @@ uint64_t host_present_transition_epoch(void);
 int host_metric_continuous(double *min_bucket, double *elapsed_s);
 int host_metric_throughput(double *min_bucket, double *elapsed_s);
 void host_present_tick_for_test(double ts);
+// Issue #62: whether a display tick with no new frame presents the last image
+// again. The layer keeps showing its last drawable, so an unchanged image is
+// presented again only when something drawn on top of it, or its size, changed:
+// a host prompt open or just closed, the on-screen controls, a new drawable
+// size, or a game that has sealed nothing for a while (a load) and whose
+// overlays should stay live. Otherwise an extra present only counts towards
+// the display's present rate - which is what Metal's HUD reports as FPS.
+int host_present_repeat_needed(double since_last_new_s, int size_changed, int prompt,
+                               int controls);
 #ifdef __cplusplus
 }
 #endif
