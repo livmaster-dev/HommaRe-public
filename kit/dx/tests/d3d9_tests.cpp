@@ -1035,9 +1035,12 @@ static void test_soft_shadow() {
         CHECK(d9glsl::pixel_source(p, plain, &a, &why) && a.find("d9_soft_shadow") == std::string::npos);
         CHECK(d9glsl::pixel_source(p, soft, &b, &why) && (b.find("d9_soft_shadow(tx1") != std::string::npos) == is);
         CHECK(d9glsl::pixel_source(p, wide, &c, &why) && (b != c) == is && (a != b) == is);
-        // Only GLSL has the softer comparison; the others take the variant and draw as before.
-        std::string m0, m1;
-        CHECK(d9msl::pixel_source(p, plain, &m0, &why) && d9msl::pixel_source(p, soft, &m1, &why) && m0 == m1);
+        // Metal's the same; WGSL takes the variant and draws as before.
+        std::string m0, m1, m2, w0, w1;
+        CHECK(d9msl::pixel_source(p, plain, &m0, &why) && m0.find("d9_soft_shadow") == std::string::npos);
+        CHECK(d9msl::pixel_source(p, soft, &m1, &why) && (m1.find("d9_soft_shadow(tx1") != std::string::npos) == is);
+        CHECK(d9msl::pixel_source(p, wide, &m2, &why) && (m1 != m2) == is && (m0 != m1) == is);
+        CHECK(d9wgsl::pixel_source(p, plain, &w0, &why) == d9wgsl::pixel_source(p, soft, &w1, &why) && w0 == w1);
     }
 }
 

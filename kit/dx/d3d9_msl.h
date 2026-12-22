@@ -53,7 +53,7 @@ struct PixelVariant {
     uint16_t alpha_mask = 0;     // stages stored as red that sample as alpha (WGSL only)
     // For shaders that compare a height in stage 1's alpha with the pixel's and
     // choose lit or shaded (soft_shadow_of): 1 weighs the comparison over the
-    // 3x3 texels around, 2 over 4x4 (GLSL only).
+    // 3x3 texels around, 2 over 4x4 (GLSL and MSL).
     uint8_t soft_shadow = 0;
     // The draw has no alpha test, and the shader no discard for one: a tile-based
     // GPU then need not shade what a nearer surface covers (GLSL and MSL).

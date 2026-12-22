@@ -1,5 +1,22 @@
 # Changelog
 
+## Metal: softer shadows, no needless discard, targets keep their picture
+
+- `host.display/shadows` on Metal as on Vulkan: 1 weighs the shadow
+  receivers' comparison over the 3x3 texels around, 2 also draws the game's
+  shadow map at twice its size at least (one supersampled that far already
+  stays as it is), with a depth buffer that fits it. The Mac launcher has the
+  *Shadows* row; the default is still the game's own.
+  `RECOMP_D3D9_SHADOWS` 0..3 overrides it.
+- A draw without an alpha test gets a pixel shader without
+  `discard_fragment`, so the GPU need not shade what a nearer surface covers.
+  `RECOMP_AB_SWITCHES=opaque` compares it with the old way.
+- A colour target made again because the window's size changed the render
+  scale takes its picture along: one the game redraws rarely, like Heroes V's
+  map of the shadows of what stands still, no longer comes back empty.
+- An unchanged frame is presented again only when something over it changed
+  (issue #62), and on Vulkan once a refresh at most.
+
 ## The Android launcher on a phone held sideways
 
 - `Look::phone` (`launcher/linux/layout.h`): a window 560 or more points wide

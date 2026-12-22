@@ -1139,8 +1139,21 @@ class Renderer final : public D9Backend {
 
     // ---- textures ------------------------------------------------------
     // The share of its own size a render target is drawn at, at the scale of now.
-    float target_scale(const HostD9TextureDesc &d) {
-        if (d.kind != HOST_D9_TEX_2D || scale_ == 1.0f)
+    float target_scale(const HostD9TextureDesc &d, bool depth) {
+        if (d.kind != HOST_D9_TEX_2D)
+            return 1.0f;
+        const float s = screen_scale(d);
+        // The game's shadow map (and the copy of it that keeps what stands still) at twice the
+        // size at least: the only square colour targets this large. Its depth buffer follows by
+        // itself (begin_pass, depth_for_size).
+        if (!depth && d.width == d.height && d.width >= 1024 && !(d.width & (d.width - 1)) && d.levels == 1 &&
+            (d.width != base_cols_ || d.height != base_rows_) && d.width * 2 <= 16384 && shadow_quality() > 1)
+            return std::max(s, 2.0f);
+        return s;
+    }
+    // The same without the shadows' own.
+    float screen_scale(const HostD9TextureDesc &d) {
+        if (scale_ == 1.0f)
             return 1.0f;
         const uint32_t width = d.width ? d.width : 1, height = d.height ? d.height : 1;
         float s = scale_;
@@ -1224,7 +1237,7 @@ class Renderer final : public D9Backend {
             fprintf(stderr, "d3d9: render targets at %.2fx the game's size\n", scale_);
         }
         if (target) {
-            t.scale = target_scale(d);
+            t.scale = target_scale(d, depth);
             if (t.scale != 1.0f) {
                 td.width = (NSUInteger)std::lround(td.width * t.scale);
                 td.height = (NSUInteger)std::lround(td.height * t.scale);
@@ -1697,6 +1710,10 @@ class Renderer final : public D9Backend {
                 if (bound[s] && bound[s]->desc.kind == HOST_D9_TEX_CUBE)
                     variant.cube_mask |= (uint16_t)(1u << s);
             variant.projected_mask = (uint16_t)d.projected_mask;
+            // The softer shadows, in the shaders that compare with a map drawn this frame.
+            if (bound[1] && (bound[1]->desc.usage & HOST_D9_USAGE_RENDERTARGET) && shadow_quality() &&
+                d9msl::soft_shadow_of(pp, nullptr))
+                variant.soft_shadow = shadow_quality() > 2 ? 2 : 1;
         }
         const uint32_t *rs = d.render_state;
         // No alpha test: off, D3DCMP_ALWAYS, or an alpha of at least none. Its shader then has no
@@ -3513,7 +3530,7 @@ class Renderer final : public D9Backend {
         for (auto &kv : textures_)
             if ((kv.second.depth ||
                  (kv.second.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH))) &&
-                kv.second.desc.kind == HOST_D9_TEX_2D && target_scale(kv.second.desc) != kv.second.scale)
+                kv.second.desc.kind == HOST_D9_TEX_2D && target_scale(kv.second.desc, kv.second.depth) != kv.second.scale)
                 again.push_back(kv.second.desc);
         for (const HostD9TextureDesc &d : again)
             remake(d);
@@ -3654,9 +3671,15 @@ class Renderer final : public D9Backend {
             dz = depth_for_size(dt->texture, pass_color_[0], 0, pass_samples_);
             depth_unmatched = true;
         }
+        // Large enough as the game sees them, too: a shadow map drawn at twice its size (target_scale)
+        // has a depth buffer that is not, and gets one that fits below.
+        const Tex *c0 = pass_color_[0] ? tex_ptr(t.color[0].id) : nullptr;
+        const bool covers = c0 && dt && c0->desc.kind == HOST_D9_TEX_2D && dt->scale < c0->scale &&
+                            dt->desc.width >= c0->desc.width >> t.color[0].level &&
+                            dt->desc.height >= c0->desc.height >> t.color[0].level;
         if (dz && dz.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 && pass_color_[0] &&
-            dz.width >= pass_color_[0].width >> t.color[0].level &&
-            dz.height >= pass_color_[0].height >> t.color[0].level) {
+            (covers || (dz.width >= pass_color_[0].width >> t.color[0].level &&
+                        dz.height >= pass_color_[0].height >> t.color[0].level))) {
             pass_depth_ = dz;
             if (dt)
                 dt->used = serial_ + (cmd_ ? 0 : 1);
@@ -4677,6 +4700,16 @@ class Renderer final : public D9Backend {
     int pass_slot_ = -1;
     HostD9Target pass_target_{};
     float pass_scale_ = 1.0f;
+    // mods_shadow_quality; RECOMP_D3D9_SHADOWS 0..2 overrides it, 3 also takes the wider kernel.
+    // Read when the game first draws or makes such a texture: the renderer is there before the settings are.
+    int shadow_quality() {
+        if (shadow_quality_ < 0) {
+            const char *v = recomp_env("D3D9_SHADOWS");
+            shadow_quality_ = v && *v ? std::clamp(atoi(v), 0, 3) : mods_shadow_quality();
+        }
+        return shadow_quality_;
+    }
+    int shadow_quality_ = -1;
     uint32_t pass_samples_ = 1; // sample count of the open pass's attachments
     bool pass_fitted_depth_ = false;
     // Test155 allocation watch (see note_alloc / alloc_watch).

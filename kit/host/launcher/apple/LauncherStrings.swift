@@ -116,6 +116,10 @@ enum L10n {
     static var renderBalanced: String { t("renderBalanced") }
     static var renderPerformance: String { t("renderPerformance") }
     static var idleFrames: String { t("idleFrames") }
+    static var shadows: String { t("shadows") }
+    static var shadowsOriginal: String { t("shadowsOriginal") }
+    static var shadowsSoft: String { t("shadowsSoft") }
+    static var shadowsDetailed: String { t("shadowsDetailed") }
     static var auto: String { t("auto") }
     static var always: String { t("always") }
     static var never: String { t("never") }

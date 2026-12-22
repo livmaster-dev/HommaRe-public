@@ -1151,6 +1151,12 @@ struct SkinSettings: View {
                     row(L10n.renderQuality) {
                         choices(SkinSettings.renderChoices, model.renderQuality, model.setRenderQuality)
                     }
+                    #if os(macOS)
+                    // Drawn by the Metal renderer (d3d9_metal.mm shadow_quality), read when the game starts.
+                    row(L10n.shadows) {
+                        choices([L10n.shadowsOriginal, L10n.shadowsSoft, L10n.shadowsDetailed], model.shadows, model.setShadows)
+                    }
+                    #endif
                     row(L10n.uiBounds) {
                         choices([L10n.uiBoundsScreen, "21:9", "16:9", "4:3"], model.uiBounds, model.setUiBounds)
                     }

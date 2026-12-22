@@ -200,6 +200,8 @@ final class LauncherModel {
     /// automatic, 1 the screen's own, 2 quality, 3 balanced, 4 performance.
     private(set) var renderQuality = LauncherModel.displaySetting(LauncherModel.renderQualityKey, 0)
     private(set) var idleFrames = LauncherModel.displaySetting(LauncherModel.idleFramesKey, 0)
+    /// 0 as the game draws them, 1 soft edges, 2 soft on a map of twice the size.
+    private(set) var shadows = LauncherModel.displaySetting(LauncherModel.shadowsKey, 0)
     /// The camera buttons over the game's 3D map (touch devices).
     private(set) var cameraButtons = LauncherModel.displaySetting(LauncherModel.cameraButtonsKey, 1) != 0
     /// The game's commands beside them (its keys a touch screen cannot press).
@@ -369,6 +371,7 @@ final class LauncherModel {
     static let energySaverKey = "host.display/energy_saver"
     static let renderQualityKey = "host.display/render_quality"
     static let idleFramesKey = "host.display/idle_frames"
+    static let shadowsKey = "host.display/shadows"
     static let cameraButtonsKey = "host.touch/camera_buttons"
     static let commandPanelKey = "host.touch/hotkeys"
     static let battleCellsKey = "host.touch/battle_cells"
@@ -400,6 +403,9 @@ final class LauncherModel {
     /// 0 automatic, 1 on, 2 off.
     func setIdleFrames(_ value: Int) {
         if store(Self.idleFramesKey, value) { idleFrames = value }
+    }
+    func setShadows(_ value: Int) {
+        if store(Self.shadowsKey, value) { shadows = value }
     }
     func setCameraButtons(_ on: Bool) {
         if store(Self.cameraButtonsKey, on ? 1 : 0) { cameraButtons = on }

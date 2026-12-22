@@ -893,7 +893,7 @@ struct Gen {
 // Walks the program; false with the reason when it cannot be translated.
 bool generate(Gen &g, std::string *why) {
     SoftShadow soft;
-    const bool softened = g.glsl() && g.variant.soft_shadow && !((g.variant.depth_mask | g.variant.cube_mask) >> 1 & 1) &&
+    const bool softened = g.lang != Lang::WGSL && g.variant.soft_shadow && !((g.variant.depth_mask | g.variant.cube_mask) >> 1 & 1) &&
                           soft_shadow_of(g.p, &soft);
     for (int i = 0; i < (int)g.p.code.size(); ++i) {
         const Inst &in = g.p.code[i];
@@ -1110,6 +1110,43 @@ bool pixel_source(const Program &p, const PixelVariant &v, std::string *out, std
              "    float r = t.sample_compare(d9_shadow_sampler, c.xy, saturate(c.z), level(0));\n"
              "    return float4(r, r, r, 1.0);\n"
              "}\n";
+    if (g.soft_shadow) {
+        // The GLSL one below, which says how it works; only the spelling differs.
+        const int texels = v.soft_shadow > 1 ? 4 : 3;
+        s += "static float d9_soft_shadow(texture2d<float> t, float2 uv, float z, float bias) {\n"
+             "    int2 size = int2(t.get_width(), t.get_height()), last = size - 1;\n"
+             "    float2 p = uv * float2(size)" + std::string(texels == 4 ? " - 0.5" : "") + ", b = floor(p);\n"
+             "    float3 dx = dfdx(float3(p, z)), dy = dfdy(float3(p, z));\n"
+             "    float det = dx.x * dy.y - dx.y * dy.x;\n"
+             "    float2 slope = abs(det) > 1e-9\n"
+             "        ? float2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / det : float2(0.0);\n"
+             "    slope = clamp(slope, -0.02, 0.02);\n"
+             "    int2 c = int2(b);\n";
+        s += texels == 4
+                 ? "    float2 f = p - b, g = 1.0 - f, f2 = f * f, g2 = g * g;\n"
+                   "    float2 w0 = g2 * g / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f2 * f) / 6.0;\n"
+                   "    float2 w2 = (4.0 - 6.0 * g2 + 3.0 * g2 * g) / 6.0, w3 = f2 * f / 6.0;\n"
+                   "    float at = z + bias - dot(slope, p - b);\n"
+                 : "    float2 f = p - b - 0.5;\n"
+                   "    float2 w0 = 0.5 * (0.5 - f) * (0.5 - f), w1 = 0.75 - f * f, w2 = 0.5 * (0.5 + f) * (0.5 + f);\n"
+                   "    float at = z + bias - dot(slope, p - b - 0.5);\n";
+        s += "    float s = 0.0;\n";
+        const std::string vec = "float" + std::to_string(texels);
+        for (int y = 0; y < texels; ++y) {
+            std::string heights, columns, plane;
+            for (int x = 0; x < texels; ++x) {
+                const std::string sep = x ? ", " : "", dx = std::to_string(x - 1), dy = std::to_string(y - 1);
+                heights += sep + "t.read(uint2(clamp(c + int2(" + dx + ", " + dy + "), int2(0), last)), 0).a";
+                columns += sep + "w" + std::to_string(x) + ".x";
+                plane += sep + dx + ".0";
+            }
+            s += "    s += w" + std::to_string(y) + ".y * dot(1.0 - step(" + vec + "(" + heights +
+                 "),\n        at + slope.x * " + vec + "(" + plane + ") + slope.y * " + std::to_string(y - 1) +
+                 ".0), " + vec + "(" + columns + "));\n";
+        }
+        s += "    return s;\n"
+             "}\n";
+    }
     bool depth = g.writes_depth;
     uint32_t colors = p.major >= 2 ? (g.color_outputs | 1) : 1;
     s += "struct D9PSOut {\n";
