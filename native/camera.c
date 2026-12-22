@@ -515,9 +515,9 @@ static void battle_phase(uint32_t op) {
  * On a screen narrower than 4:3 the engine keeps the height of the view and
  * cuts its sides: on a foldable's near-square inner screen the war machines
  * and the heroes beside the armies were outside the picture, and the start is
- * already at the game's farthest (42). There the distance grows by as much as
- * the width is short, so the picture is as wide as a 4:3 screen's; 1 on any
- * wider screen. RECOMP_BATTLE_FAR: the factor. */
+ * already at the game's farthest (42). There the farthest distance grows by as
+ * much as the width is short, so the picture is as wide as a 4:3 screen's; 1
+ * on any wider screen. RECOMP_BATTLE_FAR: the factor. */
 static float battle_far(void) {
     int w = 0, h = 0;
     if (!host_display_screen_size(&w, &h) || w <= 0 || h <= 0)
@@ -638,7 +638,9 @@ void homm5_battle_camera(X86 *c) {
     const uint32_t ret = rd32(c->r[R_ESP]), cam = rd32(c->r[R_ESP] + 4);
     HOMM5_BATTLE_DEFAULTS_ORIG(c);
     const int phone = host_display_phone() || getenv("RECOMP_BATTLE_ZOOM");
-    const float far = battle_far();
+    /* Not all the way out: seven tenths of it bring the war machines and the
+     * heroes in, and the armies stay as large as that allows. */
+    const float far = 1.0f + 0.7f * (battle_far() - 1.0f);
     /* RECOMP_BATTLE_ZOOM: the factor on the distance; RECOMP_BATTLE_LIFT: how
      * far the target moves toward the camera, as a share of the distance
      * (negative: away from it). At 0.1 the enemy's hero was cut at the top
