@@ -667,6 +667,51 @@ class VkRenderer final : public D9Backend {
     }
 
     // ---- textures ------------------------------------------------------
+    // The share of its own size a render target is drawn at, at the scale of now.
+    float target_scale(const HostD9TextureDesc &d, bool depth) {
+        if (d.kind != HOST_D9_TEX_2D)
+            return 1.0f;
+        const uint32_t width = d.width ? d.width : 1, height = d.height ? d.height : 1;
+        const uint32_t limit = props_.limits.maxImageDimension2D;
+        float scale = 1.0f;
+        if (scale_ != 1.0f) {
+            float s = scale_;
+            // Under 1 (the render quality's share, upscaled at scene_end) only
+            // the targets of the screen's size - the back buffer, its depth, the
+            // game's copies of the screen - draw smaller, as on Metal; a shadow
+            // map, a glow or a reflection keeps the size the game gave it.
+            if (s < 1.0f && (d.width < base_cols_ || d.height < base_rows_))
+                s = 1.0f;
+            // A target taller than the back buffer the scale was chosen for is
+            // not supersampled past the drawable's height, as on Metal. Heroes V
+            // makes a 640x480 device first and its real one (the screen's
+            // 3000x1920, say) a few frames later; until follow_drawable caught
+            // up, 4x of that was 12000x7680, hundreds of megabytes a target,
+            // and an Adreno 735 crashed in the frame's end.
+            int dw = 0, dh = 0;
+            if (base_rows_ && d.height > base_rows_ && host_present_drawable(&dw, &dh) && dh > 0) {
+                const float capped = std::max(1.0f, std::floor(8.0f * dh / d.height) / 8.0f);
+                if (capped < s && capped_rows_ != d.height) {
+                    capped_rows_ = d.height;
+                    fprintf(stderr, "d3d9: %ux%u targets at %.2fx, not %.2fx (the drawable's %d rows)\n",
+                            d.width, d.height, capped, s, dh);
+                }
+                s = std::min(s, capped);
+            }
+            while (s > 1.0f && (width * s > limit || height * s > limit))
+                s -= 0.25f;
+            scale = scale_ < 1.0f ? s : std::max(1.0f, s);
+        }
+        // The game's shadow map (and the copy of it that keeps what stands
+        // still) at twice the size: the only square colour targets this large.
+        // Its depth buffer follows by itself (fitted_depth).
+        if (!depth && shadow_quality() > 1 && scale == 1.0f && d.width == d.height && d.width >= 1024 &&
+            !(d.width & (d.width - 1)) && d.levels == 1 && (d.width != base_cols_ || d.height != base_rows_) &&
+            d.width * 2 <= limit)
+            scale = 2.0f;
+        return scale;
+    }
+
     void define(const HostD9TextureDesc &d) override {
         if (!hold_ || (d.id && d.id == split_bb_))
             end_pass();
@@ -714,46 +759,12 @@ class VkRenderer final : public D9Backend {
                 scale_ = want;
             fprintf(stderr, "d3d9: render targets at %.2fx the game's size\n", scale_);
         }
-        if (target && d.kind == HOST_D9_TEX_2D && scale_ != 1.0f) {
-            float s = scale_;
-            // Under 1 (the render quality's share, upscaled at scene_end) only
-            // the targets of the screen's size - the back buffer, its depth, the
-            // game's copies of the screen - draw smaller, as on Metal; a shadow
-            // map, a glow or a reflection keeps the size the game gave it.
-            if (s < 1.0f && (d.width < base_cols_ || d.height < base_rows_))
-                s = 1.0f;
-            // A target taller than the back buffer the scale was chosen for is
-            // not supersampled past the drawable's height, as on Metal. Heroes V
-            // makes a 640x480 device first and its real one (the screen's
-            // 3000x1920, say) a few frames later; until follow_drawable caught
-            // up, 4x of that was 12000x7680, hundreds of megabytes a target,
-            // and an Adreno 735 crashed in the frame's end.
-            int dw = 0, dh = 0;
-            if (base_rows_ && d.height > base_rows_ && host_present_drawable(&dw, &dh) && dh > 0) {
-                const float capped = std::max(1.0f, std::floor(8.0f * dh / d.height) / 8.0f);
-                if (capped < s && capped_rows_ != d.height) {
-                    capped_rows_ = d.height;
-                    fprintf(stderr, "d3d9: %ux%u targets at %.2fx, not %.2fx (the drawable's %d rows)\n",
-                            d.width, d.height, capped, s, dh);
-                }
-                s = std::min(s, capped);
+        if (target) {
+            t.scale = target_scale(d, depth);
+            if (t.scale != 1.0f) {
+                width = std::max<uint32_t>(1, (uint32_t)std::lround(width * t.scale));
+                height = std::max<uint32_t>(1, (uint32_t)std::lround(height * t.scale));
             }
-            const uint32_t limit = props_.limits.maxImageDimension2D;
-            while (s > 1.0f && (width * s > limit || height * s > limit))
-                s -= 0.25f;
-            t.scale = scale_ < 1.0f ? s : std::max(1.0f, s);
-            width = std::max<uint32_t>(1, (uint32_t)std::lround(width * t.scale));
-            height = std::max<uint32_t>(1, (uint32_t)std::lround(height * t.scale));
-        }
-        // The game's shadow map (and the copy of it that keeps what stands
-        // still) at twice the size: the only square colour targets this large.
-        // Its depth buffer follows by itself (fitted_depth).
-        if (target && !depth && shadow_quality() > 1 && t.scale == 1.0f && d.kind == HOST_D9_TEX_2D &&
-            d.width == d.height && d.width >= 1024 && !(d.width & (d.width - 1)) && d.levels == 1 &&
-            (d.width != base_cols_ || d.height != base_rows_) &&
-            d.width * 2 <= props_.limits.maxImageDimension2D) {
-            t.scale = 2.0f;
-            width = height = d.width * 2;
         }
         uint32_t max_levels = 1;
         for (uint32_t s = std::max(width, height); s > 1; s >>= 1)
@@ -1904,6 +1915,13 @@ class VkRenderer final : public D9Backend {
             views.push_back(t.sample_view);
         if (t.msaa_view)
             views.push_back(t.msaa_view);
+        // What is remembered by a view goes with it: the next one made may get its handle. The
+        // upscaler then drew the 3D from memory that was another picture's by now (the map all
+        // black or red after the screen changed its size).
+        for (VkImageView v : views) {
+            up_sets_.erase(v);
+            across_.erase(v);
+        }
         // A presented image may still be on the presenter's screen for a few
         // frames after the game lets it go.
         const uint64_t after = serial_ + 8;
@@ -3744,6 +3762,7 @@ class VkRenderer final : public D9Backend {
         for (auto &kv : fitted_depth_) {
             Fitted f = kv.second;
             VkDevice vk = vk_;
+            across_.erase(f.view);
             bury(serial_ + 1, [vk, f] {
                 vkDestroyImageView(vk, f.view, nullptr);
                 vkDestroyImage(vk, f.image, nullptr);
@@ -3751,14 +3770,37 @@ class VkRenderer final : public D9Backend {
             });
         }
         fitted_depth_.clear();
+        // Only what changes its size is made again, and it takes its picture along: a game redraws
+        // some targets rarely. Heroes V keeps the shadows of what stands still in one until the
+        // camera moves, and with that one emptied the whole map stood in the shade after the
+        // screen was turned.
         std::vector<HostD9TextureDesc> again;
-        for (auto &kv : textures_)
-            if (kv.second.scale != 1.0f ||
-                ((kv.second.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH)) &&
-                 kv.second.desc.kind == HOST_D9_TEX_2D))
-                again.push_back(kv.second.desc);
-        for (const HostD9TextureDesc &d : again)
+        for (auto &kv : textures_) {
+            const Tex &t = kv.second;
+            const bool target = t.depth || (t.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH));
+            if (target && t.desc.kind == HOST_D9_TEX_2D && (!t.image || target_scale(t.desc, t.depth) != t.scale))
+                again.push_back(t.desc);
+        }
+        for (const HostD9TextureDesc &d : again) {
+            constexpr uint32_t kOld = 0xfffffffeu; // no id of the game's
+            Tex old = textures_[d.id];
+            textures_[d.id] = Tex{};
             define(d);
+            if (old.image && !old.depth && !old.info.block && old.samples <= 1) {
+                begin_frame();
+                all_barrier(); // after define's clear
+                textures_[kOld] = old;
+                const int32_t all[4] = {0, 0, (int32_t)d.width, (int32_t)d.height};
+                HostD9Surface from{}, to{};
+                from.id = kOld;
+                to.id = d.id;
+                stretch(from, all, to, all, 2);
+                all_barrier();
+                old = textures_[kOld];
+                textures_.erase(kOld);
+            }
+            retire_tex(old);
+        }
         fprintf(stderr, "d3d9: render targets now at %.2fx the game's size\n", scale_);
     }
 

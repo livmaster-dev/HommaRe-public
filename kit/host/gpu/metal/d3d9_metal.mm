@@ -1137,6 +1137,32 @@ class Renderer final : public D9Backend {
     }
 
     // ---- textures ------------------------------------------------------
+    // The share of its own size a render target is drawn at, at the scale of now.
+    float target_scale(const HostD9TextureDesc &d) {
+        if (d.kind != HOST_D9_TEX_2D || scale_ == 1.0f)
+            return 1.0f;
+        const uint32_t width = d.width ? d.width : 1, height = d.height ? d.height : 1;
+        float s = scale_;
+        // Under 1 (a touch device's render quality, upscaled by MetalFX) only
+        // the targets the screen's size - the back buffer, its depth, the
+        // game's copies of the screen - draw smaller; a shadow map, a glow
+        // or a reflection keeps the size the game's own settings gave it.
+        if (s < 1.0f && (d.width < base_cols_ || d.height < base_rows_))
+            s = 1.0f;
+        // A target taller than the back buffer the scale was chosen for is not
+        // supersampled past the drawable's height. Heroes V makes a 640x480
+        // device first and its real one (3440x1440, say) a few frames later;
+        // until follow_drawable catches up, 3x of that was 10320x4320 and a
+        // gigabyte of targets nobody saw.
+        int dw = 0, dh = 0;
+        if (base_rows_ && d.height > base_rows_ && host_present_drawable(&dw, &dh) && dh > 0)
+            s = std::min(s, std::max(1.0f, std::floor(8.0f * dh / d.height) / 8.0f));
+        const uint32_t limit = 16384;
+        while (s > 1.0f && (width * s > limit || height * s > limit))
+            s -= 0.25f;
+        return scale_ < 1.0f ? s : std::max(1.0f, s);
+    }
+
     void define(const HostD9TextureDesc &d) override {
         end_pass();
         split_forget(d.id);
@@ -1196,28 +1222,12 @@ class Renderer final : public D9Backend {
                 scale_ = want;
             fprintf(stderr, "d3d9: render targets at %.2fx the game's size\n", scale_);
         }
-        if (target && d.kind == HOST_D9_TEX_2D && scale_ != 1.0f) {
-            float s = scale_;
-            // Under 1 (a touch device's render quality, upscaled by MetalFX) only
-            // the targets the screen's size - the back buffer, its depth, the
-            // game's copies of the screen - draw smaller; a shadow map, a glow
-            // or a reflection keeps the size the game's own settings gave it.
-            if (s < 1.0f && (d.width < base_cols_ || d.height < base_rows_))
-                s = 1.0f;
-            // A target taller than the back buffer the scale was chosen for is not
-            // supersampled past the drawable's height. Heroes V makes a 640x480
-            // device first and its real one (3440x1440, say) a few frames later;
-            // until follow_drawable catches up, 3x of that was 10320x4320 and a
-            // gigabyte of targets nobody saw.
-            int dw = 0, dh = 0;
-            if (base_rows_ && d.height > base_rows_ && host_present_drawable(&dw, &dh) && dh > 0)
-                s = std::min(s, std::max(1.0f, std::floor(8.0f * dh / d.height) / 8.0f));
-            NSUInteger limit = 16384;
-            while (s > 1.0f && (td.width * s > limit || td.height * s > limit))
-                s -= 0.25f;
-            t.scale = scale_ < 1.0f ? s : std::max(1.0f, s);
-            td.width = (NSUInteger)std::lround(td.width * t.scale);
-            td.height = (NSUInteger)std::lround(td.height * t.scale);
+        if (target) {
+            t.scale = target_scale(d);
+            if (t.scale != 1.0f) {
+                td.width = (NSUInteger)std::lround(td.width * t.scale);
+                td.height = (NSUInteger)std::lround(td.height * t.scale);
+            }
         }
         uint32_t max_levels = 1;
         for (uint32_t s = (uint32_t)std::max({td.width, td.height, td.depth}); s > 1; s >>= 1)
@@ -3435,9 +3445,12 @@ class Renderer final : public D9Backend {
     }
 
     // Follow the drawable: once a different scale has been wanted for a
-    // quarter of a second's worth of frames, every scaled target is made
-    // again at the new size, between frames. Their contents are redrawn by
-    // the game; a target it only draws now and then shows black once.
+    // quarter of a second's worth of frames, every target whose size that
+    // changes is made again, between frames. Their contents are redrawn by
+    // the game; a target it only draws now and then shows black once, so one
+    // that keeps its size is left alone: with the render quality under 1 that
+    // is Heroes V's map of the shadows of what stands still, redrawn only when
+    // the camera moves, and the whole map stood in the shade without it.
     void follow_drawable() {
         const float want = wanted_scale();
         if (want <= 0 || std::fabs(want - scale_) < 0.01f) {
@@ -3455,9 +3468,9 @@ class Renderer final : public D9Backend {
         g_fitted_depth_entries = 0;
         std::vector<HostD9TextureDesc> again;
         for (auto &kv : textures_)
-            if (kv.second.scale != 1.0f ||
-                ((kv.second.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH)) &&
-                 kv.second.desc.kind == HOST_D9_TEX_2D))
+            if ((kv.second.depth ||
+                 (kv.second.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH))) &&
+                kv.second.desc.kind == HOST_D9_TEX_2D && target_scale(kv.second.desc) != kv.second.scale)
                 again.push_back(kv.second.desc);
         for (const HostD9TextureDesc &d : again)
             define(d);
