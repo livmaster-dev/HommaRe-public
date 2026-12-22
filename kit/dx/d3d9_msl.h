@@ -56,7 +56,7 @@ struct PixelVariant {
     // 3x3 texels around, 2 over 4x4 (GLSL only).
     uint8_t soft_shadow = 0;
     // The draw has no alpha test, and the shader no discard for one: a tile-based
-    // GPU then need not shade what a nearer surface covers (GLSL only).
+    // GPU then need not shade what a nearer surface covers (GLSL and MSL).
     bool no_alpha_test = false;
     uint64_t key() const {
         const uint64_t k = ((uint64_t)alpha_mask << 48 | (uint64_t)depth_mask << 32 |

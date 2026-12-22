@@ -1141,11 +1141,12 @@ bool pixel_source(const Program &p, const PixelVariant &v, std::string *out, std
     s += g.body;
     s += p.major >= 2 ? "    float4 col = oc[0];\n" : "    float4 col = saturate(r[0]);\n";
     s += "    (void)aL;\n";
-    s += "    if (P.alpha_func != 8 &&\n"
-         "        !d9_cmp(P.alpha_func, floor(saturate(col.a) * 255.0 + 0.5), floor(P.alpha_ref * "
-         "255.0 + 0.5)))\n"
-         "        discard_fragment();\n"
-         "    if (" +
+    if (!v.no_alpha_test)
+        s += "    if (P.alpha_func != 8 &&\n"
+             "        !d9_cmp(P.alpha_func, floor(saturate(col.a) * 255.0 + 0.5), floor(P.alpha_ref * "
+             "255.0 + 0.5)))\n"
+             "        discard_fragment();\n";
+    s += "    if (" +
          std::string(p.major >= 3 ? "false && " : "") +
          "P.fog_mode != 0) {\n"
          "        float f;\n"

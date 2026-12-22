@@ -46,7 +46,7 @@ enum : uint32_t {
     MIRRORS = 128u, // Test75: per-draw lookups (d3d9.cpp resource mirrors, decoded programs)
     AABB = 256u,    // Test75: native bounding-box routines (native/aabb.cpp)
     HOLD = 512u,    // held passes and early uploads (gpu/vulkan/d3d9_vulkan.cpp)
-    OPAQUE = 1024u  // no discard in the shaders of draws without an alpha test (the same)
+    OPAQUE = 1024u  // no discard in the shaders of draws without an alpha test (Vulkan and Metal)
 };
 inline uint32_t switches() {
     static const uint32_t m = [] {

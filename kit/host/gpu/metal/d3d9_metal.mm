@@ -23,6 +23,7 @@
 #include "../../../dx/d3d9_shader.h"
 #include "../../../dx/d3d9_volume.h"
 #include "../../../dx/host_d9.h"
+#include "../../../platform/ab_phase.h"
 #include "../../../platform/os.h"
 #include "../../../runtime/guest.h"
 #include "../../../runtime/display_seam.h"
@@ -1697,6 +1698,11 @@ class Renderer final : public D9Backend {
                     variant.cube_mask |= (uint16_t)(1u << s);
             variant.projected_mask = (uint16_t)d.projected_mask;
         }
+        const uint32_t *rs = d.render_state;
+        // No alpha test: off, D3DCMP_ALWAYS, or an alpha of at least none. Its shader then has no
+        // discard, and the GPU drops what a nearer surface covers before it is shaded.
+        variant.no_alpha_test =
+            (!rs[15] || rs[25] == 8 || (rs[25] == 7 && !(rs[24] & 0xff))) && !recomp_ab::old(recomp_ab::OPAQUE);
         d9msl::VFetchLayout vfl;
         const d9msl::VFetchLayout *vf = d.vfetch ? vfetch_layout(d, vp, &vfl) : nullptr;
         if (d.vfetch && !vf && vfetch_unfit_++ == 0)
@@ -1710,7 +1716,6 @@ class Renderer final : public D9Backend {
             skip("untranslated shader");
             return;
         }
-        const uint32_t *rs = d.render_state;
         // Test86 HDR: after the core mod's pre-HUD scene marker (private render state 250 = 1; the mod has
         // set the backbuffer's alpha to 1 over the scene), every draw into the backbuffer - the HUD, the
         // mirror, menus - also clears alpha where it covers the scene (alpha blend ZERO, INVSRCALPHA) with its
@@ -3444,13 +3449,51 @@ class Renderer final : public D9Backend {
 #endif
     }
 
+    // A render target made again at the scale of now, with its picture: the old
+    // texture is stretched over the new one, level by level. A depth buffer
+    // starts empty. Called between frames, nothing in flight.
+    void remake(const HostD9TextureDesc &d) {
+        constexpr uint32_t kOld = 0xfffffffeu; // no id of the game's
+        split_forget(d.id);                    // its own textures, not a split frame's
+        Tex old = textures_[d.id];
+        // The part drawn, of a back buffer under the dynamic share.
+        const float part = old.scale > 0 ? live_scale(d.id, old) / old.scale : 1.0f;
+        textures_[d.id] = Tex{};
+        define(d);
+        const id<MTLTexture> made = textures_[d.id].texture;
+        if (old.texture && made && !old.depth && !old.info.block) {
+            const MTLPixelFormat f = old.texture.pixelFormat;
+            // Not every Apple GPU filters 32-bit floats.
+            const bool nearest = f == MTLPixelFormatR32Float || f == MTLPixelFormatRG32Float ||
+                                 f == MTLPixelFormatRGBA32Float;
+            const NSUInteger levels = std::min(old.texture.mipmapLevelCount, made.mipmapLevelCount);
+            textures_[kOld] = old;
+            for (uint32_t level = 0; level < levels; ++level) {
+                const int32_t w = (int32_t)std::max(d.width >> level, 1u),
+                              h = (int32_t)std::max(d.height >> level, 1u);
+                const int32_t from[4] = {0, 0, (int32_t)std::lround(w * part), (int32_t)std::lround(h * part)};
+                const int32_t to[4] = {0, 0, w, h};
+                HostD9Surface src{}, dst{};
+                src.id = kOld;
+                dst.id = d.id;
+                src.level = dst.level = level;
+                stretch(src, from, dst, to, nearest ? 1 : 2);
+            }
+            textures_.erase(kOld);
+            // One at a time, so that the old textures do not pile up beside the new.
+            flush();
+            wait();
+        }
+        if (old.imported)
+            device_->destroy(old.imported);
+    }
+
     // Follow the drawable: once a different scale has been wanted for a
     // quarter of a second's worth of frames, every target whose size that
-    // changes is made again, between frames. Their contents are redrawn by
-    // the game; a target it only draws now and then shows black once, so one
-    // that keeps its size is left alone: with the render quality under 1 that
-    // is Heroes V's map of the shadows of what stands still, redrawn only when
-    // the camera moves, and the whole map stood in the shade without it.
+    // changes is made again, between frames, and takes its picture along: a
+    // game redraws some targets rarely. Heroes V keeps the shadows of what
+    // stands still in one until the camera moves, and with that one emptied
+    // the whole map stood in the shade.
     void follow_drawable() {
         const float want = wanted_scale();
         if (want <= 0 || std::fabs(want - scale_) < 0.01f) {
@@ -3473,7 +3516,7 @@ class Renderer final : public D9Backend {
                 kv.second.desc.kind == HOST_D9_TEX_2D && target_scale(kv.second.desc) != kv.second.scale)
                 again.push_back(kv.second.desc);
         for (const HostD9TextureDesc &d : again)
-            define(d);
+            remake(d);
         fprintf(stderr, "d3d9: render targets now at %.2fx the game's size\n", scale_);
     }
 

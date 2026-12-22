@@ -1026,6 +1026,8 @@ static void test_soft_shadow() {
         std::string u, u0;
         CHECK(d9glsl::pixel_source(p, untested, &u, &u0) && u.find("discard") == std::string::npos);
         CHECK(d9glsl::pixel_source(p, plain, &u, &u0) && u.find("discard") != std::string::npos);
+        CHECK(d9msl::pixel_source(p, untested, &u, &u0) && u.find("discard_fragment") == std::string::npos);
+        CHECK(d9msl::pixel_source(p, plain, &u, &u0) && u.find("discard_fragment") != std::string::npos);
         soft.soft_shadow = 1;
         wide.soft_shadow = 2;
         CHECK(plain.key() != soft.key() && soft.key() != wide.key());
