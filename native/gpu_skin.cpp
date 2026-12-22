@@ -210,6 +210,8 @@ struct Mesh {
     uint32_t nv = 0, refs = 0; // refs: the records that draw from it
     uint64_t used = 0;         // the present a record last took it or let it go
     uint64_t print = 0;  // mesh_print() then: another mesh may come to the same address
+    uint64_t whole = 0;  // mesh_whole() then
+    uint32_t pause = 0;  // the pause since which it has been looked at whole
 };
 
 struct State {
@@ -468,6 +470,39 @@ uint64_t mesh_print(uint32_t mesh, uint32_t recs, uint32_t nv) {
     return h;
 }
 
+// All of the mesh the pool takes, folded together.
+uint64_t mesh_whole(uint32_t mesh, uint32_t recs, uint32_t nv, bool rigid) {
+    uint64_t h = nv;
+    const auto fold = [&h](uint32_t at, uint32_t bytes) {
+        const uint8_t *p = g_mem + at;
+        uint64_t a = h, b = ~h, w[2];
+        for (; bytes >= 16u; bytes -= 16u, p += 16) {
+            memcpy(w, p, 16);
+            a = (a ^ w[0]) * 0x9e3779b97f4a7c15ull;
+            b = (b ^ w[1]) * 0xc2b2ae3d27d4eb4full;
+            a ^= a >> 32;
+            b ^= b >> 32;
+        }
+        w[0] = w[1] = 0;
+        memcpy(w, p, bytes);
+        h = ((a ^ w[0]) * 0x9e3779b97f4a7c15ull) ^ ((b ^ w[1]) * 0xc2b2ae3d27d4eb4full);
+        h ^= h >> 29;
+    };
+    const auto vec = [&](uint32_t v) {
+        const uint32_t b = rd32(v), e = rd32(v + 4u);
+        if (b && e > b)
+            fold(b, e - b);
+    };
+    fold(recs, nv * 0x14u);
+    vec(mesh + 0x0cu);
+    vec(mesh + 0x30u);
+    if (!rigid)
+        vec(mesh + 0x24u);
+    if (const uint32_t ch = mesh_channel(mesh, 0xd))
+        vec(ch);
+    return h;
+}
+
 // Gives a mesh's room in the pool back; nothing draws from it.
 void mesh_drop(Mesh &m) {
     if (m.base == ~0u)
@@ -532,10 +567,28 @@ uint32_t mesh_pool(uint32_t mesh, uint32_t nv, bool rigid) {
     const uint32_t recs = rd32(mesh + 0x18u);
     const Key key{(uint64_t)mesh << 32 | recs, nv | (rigid ? 1ull << 32 : 0)};
     const uint64_t print = mesh_print(mesh, recs, nv);
+    // A load (a battle's, a map's) frees meshes and puts others where they
+    // were, two of the same size and shape with other texture coordinates
+    // among them, which the few vertices of mesh_print do not tell apart. So a
+    // mesh not drawn in the last frame, and every one after a pause a load
+    // makes, is looked at whole.
+    static int64_t last = 0;
+    static uint32_t pause = 0;
+    const int64_t ms = now_ms();
+    if (ms - last > 50)
+        ++pause;
+    last = ms;
     auto it = S.meshes.find(key);
     if (it != S.meshes.end()) {
-        if (S.mesh[it->second].print == print)
-            return it->second;
+        Mesh &m = S.mesh[it->second];
+        if (m.print == print) {
+            if (m.pause == pause && m.used + 1 >= d3d9_vfetch_frames())
+                return it->second;
+            if (m.whole == mesh_whole(mesh, recs, nv, rigid)) {
+                m.pause = pause;
+                return it->second;
+            }
+        }
         // Another mesh at the old one's address. The old one's records keep it.
         Mesh &old = S.mesh[it->second];
         if (old.base == ~0u || (!old.refs && old.used + QUARANTINE < d3d9_vfetch_frames())) {
@@ -593,6 +646,8 @@ uint32_t mesh_pool(uint32_t mesh, uint32_t nv, bool rigid) {
     m.nv = nv;
     m.used = d3d9_vfetch_frames();
     m.print = ok && base == ~0u ? ~print : print; // no room now: tried again
+    m.whole = mesh_whole(mesh, recs, nv, rigid);
+    m.pause = pause;
     S.mesh[mi] = m;
     S.meshes[key] = mi;
     return mi;
@@ -660,15 +715,17 @@ uint32_t palette(uint32_t palf, uint32_t pali, uint32_t *nbones) {
 
 // A rigid part's: its matrix (0x40 bytes, then the inverse's 0x40) as the one
 // bone, the normals' i16 rows as 0066e140 makes them. The caller's alone: it
-// has no key and is not in pal_of.
-uint32_t palette_rigid(const X86 *c, uint32_t mat) {
+// has no key and is not in pal_of. The matrix places the vertices only when the
+// game has placed them (`placed`): it leaves a part that is all but at rest
+// where its mesh stands.
+uint32_t palette_rigid(const X86 *c, uint32_t mat, bool placed) {
     const uint32_t p = palette_new(Key{0, 0}, 1);
     if (!p)
         return 0;
     const Pal &pl = S.pals[p];
     uint32_t *w = S.heap.data() + pl.off;
     for (uint32_t k = 0; k < 12; ++k)
-        w[k] = rd32(mat + k * 4u);
+        w[k] = placed ? rd32(mat + k * 4u) : fbits(k % 5u ? 0.0f : 1.0f);
     static const uint8_t at[12] = {0x28, 0x14, 0x00, 0xff, 0x08, 0x24, 0x10, 0xff, 0x18, 0x04, 0x20, 0xff};
     int32_t v[12];
     for (int k = 0; k < 12; ++k)
@@ -876,7 +933,7 @@ uint32_t part_record(X86 *c, uint32_t E, uint32_t L, uint32_t part, uint32_t mes
         return 0;
     }
     uint32_t nbones = 1;
-    const uint32_t p = mat ? palette_rigid(c, mat) : palette(palf, pali, &nbones);
+    const uint32_t p = mat ? palette_rigid(c, mat, rd32(E + 12u) != mesh + 0x0cu) : palette(palf, pali, &nbones);
     if (!p) {
         *why = 6;
         return 0;
