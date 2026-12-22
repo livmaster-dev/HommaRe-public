@@ -84,6 +84,7 @@ enum {
     OP_CAMERA = 0x114,    /* operator: the camera it drives */
     OP_DESIRED = 0x118,   /* operator: the state it glides toward */
     OP_BOUNDS = 0x70,     /* operator: target min x, max x, min y, max y */
+    OP_HARD = 0xbc,       /* operator: the limits no glide passes: dist min/max, ... */
     OP_SOFT = 0x144,      /* operator: dist min/max, pitch min/max, yaw min/max */
     OP_FOLLOW = 0x190,    /* operator: following a hero (1), broken by input (2) */
 };
@@ -510,6 +511,49 @@ static void battle_phase(uint32_t op) {
                 s.dist, s.tx, s.ty, s.yaw);
 }
 
+/* How much farther than on a 4:3 screen a battle's camera stands, and may go.
+ * On a screen narrower than 4:3 the engine keeps the height of the view and
+ * cuts its sides: on a foldable's near-square inner screen the war machines
+ * and the heroes beside the armies were outside the picture, and the start is
+ * already at the game's farthest (42). There the distance grows by as much as
+ * the width is short, so the picture is as wide as a 4:3 screen's; 1 on any
+ * wider screen. RECOMP_BATTLE_FAR: the factor. */
+static float battle_far(void) {
+    int w = 0, h = 0;
+    if (!host_display_screen_size(&w, &h) || w <= 0 || h <= 0)
+        return 1.0f;
+    if ((int64_t)h * 5 > (int64_t)w * 6) { /* a phone held upright: the game lies on its side */
+        const int side = w;
+        w = h;
+        h = side;
+    }
+    const float far = env_float("RECOMP_BATTLE_FAR", 4.0f * (float)h / (3.0f * (float)w));
+    return far > 1.01f ? clampf(far, 1.0f, 1.6f) : 1.0f;
+}
+
+/* The operator's farthest distance, both of its limits: the one the glide
+ * springs back to (soft) and the one it never passes (hard). A fold or unfold
+ * during the battle changes them with the screen. */
+static void battle_limits(uint32_t op) {
+    static uint32_t seen_op;
+    static float game[2], given[2]; /* the game's own, and what was put in */
+    static const uint32_t at[2] = {OP_SOFT + 4, OP_HARD + 4};
+    const float far = battle_far();
+    for (int i = 0; i < 2; ++i) {
+        const float now = rdf32(op + at[i]);
+        if (seen_op != op || now != given[i])
+            game[i] = now; /* the game set it anew */
+        given[i] = game[i] > 5 && game[i] < 200 ? game[i] * far : game[i];
+        if (given[i] == now)
+            continue;
+        wrf32(op + at[i], given[i]);
+        if (trace_camera())
+            fprintf(stderr, "[camera] battle's farthest (%s): %.1f -> %.1f\n", i ? "hard" : "soft", now,
+                    given[i]);
+    }
+    seen_op = op;
+}
+
 /* CCameraOperator::Update (thiscall: ECX the operator; camera, time on the stack). */
 void homm5_camera_update(X86 *c) {
     const uint32_t op = c->r[R_ECX];
@@ -547,8 +591,10 @@ void homm5_camera_update(X86 *c) {
     } else {
         /* A battle's camera: the phone's placement view (battle_phase), and
          * the trackpad's or fingers' zoom where only zooming is allowed. */
-        if (g_battle_cam && rd32(op + OP_CAMERA) == g_battle_cam)
+        if (g_battle_cam && rd32(op + OP_CAMERA) == g_battle_cam) {
+            battle_limits(op);
             battle_phase(op);
+        }
         if (zoom_view_camera(op)) {
             const int64_t now = now_ms();
             if (now - __atomic_load_n(&g_zoom_frame_ms, __ATOMIC_RELAXED) >= MAP_GAP_MS)
@@ -562,7 +608,8 @@ void homm5_camera_update(X86 *c) {
 
 /* ------------------------------------------------------- battle camera -- */
 
-/* The battle's camera on a phone. CArenaCameraConfigurator's slot 8 (the base
+/* The battle's camera on a phone, and on a screen narrower than 4:3
+ * (battle_far). CArenaCameraConfigurator's slot 8 (the base
  * game's 007e9340; thiscall, the CCamera on the stack, RET 4) gives a battle's
  * camera its starting state: a distance by the arena's size, pitch -45 degrees,
  * the target at the arena's centre. It sets the camera's state (cam+0x70) and
@@ -590,18 +637,24 @@ static float env_float(const char *name, float fallback) {
 void homm5_battle_camera(X86 *c) {
     const uint32_t ret = rd32(c->r[R_ESP]), cam = rd32(c->r[R_ESP] + 4);
     HOMM5_BATTLE_DEFAULTS_ORIG(c);
-    if (!host_display_phone() && !getenv("RECOMP_BATTLE_ZOOM"))
-        return;
+    const int phone = host_display_phone() || getenv("RECOMP_BATTLE_ZOOM");
+    const float far = battle_far();
     /* RECOMP_BATTLE_ZOOM: the factor on the distance; RECOMP_BATTLE_LIFT: how
      * far the target moves toward the camera, as a share of the distance
      * (negative: away from it). At 0.1 the enemy's hero was cut at the top
      * with room left above the turn order bar (2026-10-19, iPhone). */
-    const float zoom = clampf(env_float("RECOMP_BATTLE_ZOOM", 0.67f), 0.3f, 1.5f);
-    const float lift = clampf(env_float("RECOMP_BATTLE_LIFT", 0.0f), -0.5f, 0.5f);
+    const float zoom = (phone ? clampf(env_float("RECOMP_BATTLE_ZOOM", 0.67f), 0.3f, 1.5f) : 1.0f) * far;
+    const float lift = phone ? clampf(env_float("RECOMP_BATTLE_LIFT", 0.0f), -0.5f, 0.5f) : 0.0f;
     if (!cam)
         return;
+    g_battle_cam = cam; /* a screen unfolded later still gets its limits (battle_limits) */
+    g_battle_phase = -1;
+    g_deployed = 0;
     CamState s;
     read_state(cam + CAM_CURRENT, &s);
+    g_battle_state = s;
+    if (zoom == 1.0f && lift == 0)
+        return;
     if (!(s.dist > 5 && s.dist < 200) || !(s.pitch > -1.6f && s.pitch < 0))
         return; /* not the start this was written for */
     const CamState was = s;
@@ -613,10 +666,7 @@ void homm5_battle_camera(X86 *c) {
     s.ty -= shift * cosf(s.yaw);
     write_state(cam + CAM_CURRENT, &s);
     write_state(cam + CAM_HOME, &s);
-    g_battle_cam = cam;
     g_battle_state = s;
-    g_battle_phase = -1;
-    g_deployed = 0;
     if (trace_camera())
         fprintf(stderr,
                 "[camera] battle start (from %08x): dist %.1f -> %.1f, target %.1f,%.1f -> "

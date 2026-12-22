@@ -2138,6 +2138,7 @@ std::vector<AutoInput> parse_auto_input(const char *spec) {
 // gesture, made of the SDL finger events a screen sends and handled as they
 // are (the gesture mapper, the on-screen controls):
 //   tap X Y | hold X Y MS | drag X0 Y0 X1 Y1 MS | tap2 X0 Y0 X1 Y1 | wait MS
+//   pinch X Y R0 R1 MS: two fingers level around X, Y, from R0 to R1 off it
 // X, Y window points, or fractions of the window when at most 1. The lines
 // run one after another.
 struct ScriptFinger {
@@ -2197,6 +2198,21 @@ void touch_script_tick() {
                     due.push_back({t + 80 * ms, SDL_EVENT_FINGER_UP, id2, fx(c), fy(d)});
                     due.push_back({t + 90 * ms, SDL_EVENT_FINGER_UP, id, fx(a), fy(b)});
                     t += 300 * ms;
+                } else if (k == "pinch" && n >= 6) {
+                    const SDL_FingerID id2 = next_id++;
+                    const float cx = fx(a), cy = fy(b), r0 = fx(c), r1 = fx(d);
+                    due.push_back({t, SDL_EVENT_FINGER_DOWN, id, cx - r0, cy});
+                    due.push_back({t + 20 * ms, SDL_EVENT_FINGER_DOWN, id2, cx + r0, cy});
+                    const int steps = std::max(2, (int)(e / 16));
+                    for (int i = 1; i <= steps; ++i) {
+                        const float r = r0 + (r1 - r0) * float(i) / float(steps);
+                        const uint64_t at = t + 40 * ms + (uint64_t)(e * i / steps) * ms;
+                        due.push_back({at, SDL_EVENT_FINGER_MOTION, id, cx - r, cy});
+                        due.push_back({at, SDL_EVENT_FINGER_MOTION, id2, cx + r, cy});
+                    }
+                    due.push_back({t + (uint64_t)e * ms + 80 * ms, SDL_EVENT_FINGER_UP, id, cx - r1, cy});
+                    due.push_back({t + (uint64_t)e * ms + 100 * ms, SDL_EVENT_FINGER_UP, id2, cx + r1, cy});
+                    t += (uint64_t)e * ms + 300 * ms;
                 } else if (k == "wait" && n >= 2) {
                     t += (uint64_t)a * ms;
                 } else if (cmd[0] && cmd[0] != '#') {
