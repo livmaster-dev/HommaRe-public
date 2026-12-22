@@ -263,7 +263,8 @@ void release_frees() {
 void pal_unref(uint32_t p) {
     if (!p || --S.pals[p].refs)
         return;
-    S.pal_of.erase(S.pals[p].key);
+    if (S.pals[p].key.a) // a rigid part's is nobody else's: not listed
+        S.pal_of.erase(S.pals[p].key);
     S.freed.push_back({d3d9_vfetch_frames(), p | 0x80000000u});
 }
 
@@ -658,11 +659,10 @@ uint32_t palette(uint32_t palf, uint32_t pali, uint32_t *nbones) {
 }
 
 // A rigid part's: its matrix (0x40 bytes, then the inverse's 0x40) as the one
-// bone, the normals' i16 rows as 0066e140 makes them. The caller's alone, so
-// its key is one no other gets.
+// bone, the normals' i16 rows as 0066e140 makes them. The caller's alone: it
+// has no key and is not in pal_of.
 uint32_t palette_rigid(const X86 *c, uint32_t mat) {
-    static uint64_t serial;
-    const uint32_t p = palette_new(Key{0, ++serial}, 1);
+    const uint32_t p = palette_new(Key{0, 0}, 1);
     if (!p)
         return 0;
     const Pal &pl = S.pals[p];
@@ -676,7 +676,6 @@ uint32_t palette_rigid(const X86 *c, uint32_t mat) {
     for (int k = 0; k < 6; ++k)
         w[12 + k] = pack2(v[k * 2], v[k * 2 + 1]);
     kwrite(2, pl.off * 4u, w, 18u * 4u);
-    S.pal_of[pl.key] = p;
     return p;
 }
 
@@ -1073,6 +1072,11 @@ void compare(uint32_t dst, uint32_t nv, uint32_t slot) {
 }
 
 void report() {
+    static uint64_t looked = ~0ull; // the clock is read once a frame, not once a part
+    const uint64_t frame = d3d9_vfetch_frames();
+    if (looked == frame)
+        return;
+    looked = frame;
     const int64_t t = now_ms();
     if (t - st.last < 2000)
         return;

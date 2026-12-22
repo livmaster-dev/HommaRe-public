@@ -313,7 +313,25 @@ void window_sizes(int *bw, int *bh, int *dw, int *dh) {
     if (!g_window)
         return;
     SDL_GetWindowSize(g_window, bw, bh);
+#ifdef __ANDROID__
+    // The size in pixels goes through the display and a property of it, and a
+    // frame asks several times: the answer holds for a tenth of a second while
+    // the size in points stays.
+    static thread_local struct {
+        int bw = 0, bh = 0, dw = 0, dh = 0;
+        uint64_t at = 0;
+    } last;
+    const uint64_t now = os_monotonic_ns();
+    if (last.at && last.bw == *bw && last.bh == *bh && now - last.at < 100000000ull) {
+        *dw = last.dw;
+        *dh = last.dh;
+        return;
+    }
     SDL_GetWindowSizeInPixels(g_window, dw, dh);
+    last = {*bw, *bh, *dw, *dh, now};
+#else
+    SDL_GetWindowSizeInPixels(g_window, dw, dh);
+#endif
 }
 
 // The presenter's game rectangle for a drawable of dw x dh (present.h): in
