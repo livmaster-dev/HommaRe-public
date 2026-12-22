@@ -347,6 +347,7 @@ void VulkanDevice::release_drawable(Swapchain s, Texture t) {
             VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
             VkFence fence;
             vkCreateFence(device_, &fci, nullptr, &fence);
+            drain_jobs();
             {
                 std::lock_guard lock(queue_mutex_);
                 vkQueueSubmit(queue_, 1, &si, fence);
@@ -394,6 +395,7 @@ void VulkanDevice::release_drawable(Swapchain s, Texture t) {
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &finished;
     bool submitted = false;
+    drain_jobs();
     {
         std::lock_guard lock(queue_mutex_);
         vkResetFences(device_, 1, &transfer_fence_);

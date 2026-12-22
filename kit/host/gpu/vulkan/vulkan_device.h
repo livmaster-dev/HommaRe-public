@@ -101,7 +101,13 @@ class VulkanDevice final : public Device {
     }
     // Submits `cb` on the device's queue, behind the transfers the device has
     // pending, so it runs before any command buffer committed after it.
-    bool submit_native(VkCommandBuffer cb, VkFence fence);
+    bool submit_native(std::vector<VkCommandBuffer> cbs, VkFence fence);
+    // Whether the queue has `fence` yet: before that it is neither polled nor
+    // waited for. wait_submitted() returns once it has everything posted.
+    bool native_submitted(VkFence fence);
+    void wait_submitted() {
+        drain_jobs();
+    }
     // A handle the presenter can sample for an image the caller owns and
     // keeps in VK_IMAGE_LAYOUT_GENERAL. destroy() on it forgets the handle
     // and leaves the image alone.
@@ -294,7 +300,24 @@ class VulkanDevice final : public Device {
     void trace_tick(); // mutex held; prints and resets once a second
 
     std::mutex mutex_; // guards every table below
+    // The queue itself. A thread that submits or presents under it calls
+    // drain_jobs() first, so what was handed to the submitter goes before it.
     std::mutex queue_mutex_;
+    // vkQueueSubmit is a system call or more (a phone: ~0.3 ms a frame on the
+    // game's thread), and nothing it returns is needed at once: a thread of its
+    // own makes the calls, in the order they were posted.
+    struct QueueJob {
+        std::vector<VkCommandBuffer> cbs;
+        VkFence fence;
+    };
+    bool post_submit(std::vector<VkCommandBuffer> cbs, VkFence fence); // directly without the thread
+    void drain_jobs();                                   // never with mutex_ or queue_mutex_ held
+    void submit_loop();
+    std::mutex jobs_mutex_;
+    std::condition_variable jobs_cv_, jobs_idle_cv_;
+    std::deque<QueueJob> jobs_; // the front one stays while it is submitted
+    std::thread submitter_;
+    bool jobs_stop_ = false;
     uint64_t next_id_ = 1;
     std::unordered_map<uint64_t, Tex> textures_;
     std::unordered_map<uint64_t, Buf> buffers_;

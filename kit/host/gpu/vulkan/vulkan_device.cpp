@@ -6,6 +6,9 @@
 
 #include "../../../platform/os.h"
 
+#if defined(__linux__)
+#include <pthread.h>
+#endif
 #include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
@@ -286,6 +289,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::create() {
     if (!d->init_pipeline_layout())
         return nullptr;
     d->reaper_ = std::thread([p = d.get()] { p->reap_loop(); });
+    // RECOMP_GPU_SUBMIT_THREAD=0/1: whether a thread of its own submits.
+    const char *own = recomp_env("GPU_SUBMIT_THREAD");
+#ifdef __ANDROID__
+    const bool submit_thread = !(own && *own == '0');
+#else
+    const bool submit_thread = own && *own == '1';
+#endif
+    if (submit_thread)
+        d->submitter_ = std::thread([p = d.get()] { p->submit_loop(); });
     return d;
 }
 
@@ -304,6 +316,13 @@ VulkanDevice::~VulkanDevice() {
     }
     if (reaper_.joinable())
         reaper_.join();
+    {
+        std::lock_guard lock(jobs_mutex_);
+        jobs_stop_ = true;
+        jobs_cv_.notify_all();
+    }
+    if (submitter_.joinable())
+        submitter_.join(); // after everything posted
     vkDeviceWaitIdle(device_);
     for (auto &[id, c] : swapchains_) {
         for (auto &[tid, idx] : c->acquired)
@@ -451,6 +470,7 @@ void VulkanDevice::one_shot_end_wait(VkCommandBuffer cb) {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
+    drain_jobs();
     {
         std::lock_guard lock(queue_mutex_);
         vkResetFences(device_, 1, &transfer_fence_);
@@ -794,19 +814,76 @@ Texture VulkanDevice::import_image(VkImage image, VkImageView view, const Textur
     return {id};
 }
 
-bool VulkanDevice::submit_native(VkCommandBuffer cb, VkFence fence) {
+bool VulkanDevice::submit_native(std::vector<VkCommandBuffer> cbs, VkFence fence) {
     if (failed_)
         return false;
     flush_pending();
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cb;
-    std::lock_guard lock(queue_mutex_);
-    if (vkQueueSubmit(queue_, 1, &si, fence) != VK_SUCCESS) {
+    if (!post_submit(std::move(cbs), fence)) {
         fail("native submit failed");
         return false;
     }
     return true;
+}
+
+bool VulkanDevice::native_submitted(VkFence fence) {
+    if (!submitter_.joinable())
+        return true;
+    std::lock_guard lock(jobs_mutex_);
+    for (const QueueJob &job : jobs_)
+        if (job.fence == fence)
+            return false;
+    return true;
+}
+
+bool VulkanDevice::post_submit(std::vector<VkCommandBuffer> cbs, VkFence fence) {
+    if (submitter_.joinable()) {
+        std::lock_guard lock(jobs_mutex_);
+        jobs_.push_back({std::move(cbs), fence});
+        jobs_cv_.notify_one();
+        return true;
+    }
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = (uint32_t)cbs.size();
+    si.pCommandBuffers = cbs.data();
+    std::lock_guard lock(queue_mutex_);
+    return vkQueueSubmit(queue_, 1, &si, fence) == VK_SUCCESS;
+}
+
+void VulkanDevice::drain_jobs() {
+    if (!submitter_.joinable())
+        return;
+    std::unique_lock lock(jobs_mutex_);
+    jobs_idle_cv_.wait(lock, [this] { return jobs_.empty(); });
+}
+
+void VulkanDevice::submit_loop() {
+#if defined(__linux__)
+    pthread_setname_np(pthread_self(), "vk submit");
+#endif
+    std::unique_lock lock(jobs_mutex_);
+    for (;;) {
+        jobs_cv_.wait(lock, [this] { return jobs_stop_ || !jobs_.empty(); });
+        if (jobs_.empty())
+            return;
+        const QueueJob &job = jobs_.front(); // stays in place while others are added behind it
+        lock.unlock();
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = (uint32_t)job.cbs.size();
+        si.pCommandBuffers = job.cbs.data();
+        {
+            std::lock_guard queue(queue_mutex_);
+            if (vkQueueSubmit(queue_, 1, &si, job.fence) != VK_SUCCESS) {
+                fail("queue submit failed");
+                // Whoever waits for the fence is let go: a lost device ends
+                // the wait by itself, anything else by an empty submit.
+                vkQueueSubmit(queue_, 0, nullptr, job.fence);
+            }
+        }
+        lock.lock();
+        jobs_.pop_front();
+        if (jobs_.empty())
+            jobs_idle_cv_.notify_all();
+    }
 }
 
 // ----------------------------------------------------------------- buffers
@@ -1039,7 +1116,11 @@ void VulkanDevice::submit_cmd(uint64_t id, std::unique_ptr<Cmd> c) {
     }
     VkResult r;
     const double t0 = trace_ ? now_seconds() : 0;
-    {
+    if (submitter_.joinable() && !c->presents && !c->wait_semaphore && !c->signal_semaphore) {
+        vkResetFences(device_, 1, &c->fence);
+        r = post_submit({c->buffer}, c->fence) ? VK_SUCCESS : VK_ERROR_DEVICE_LOST;
+    } else {
+        drain_jobs();
         std::lock_guard lock(queue_mutex_);
         vkResetFences(device_, 1, &c->fence);
         r = vkQueueSubmit(queue_, 1, &si, c->fence);
@@ -1095,6 +1176,7 @@ void VulkanDevice::reap_loop() {
         }
         VkFence fence = submitted_.front().cmd->fence;
         lock.unlock();
+        drain_jobs(); // the queue has the fence before anyone waits for it
         VkResult r = vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX);
         lock.lock();
         if (submitted_.empty() || submitted_.front().cmd->fence != fence)
@@ -1198,6 +1280,7 @@ CommandStatus VulkanDevice::status(CommandBuffer cb) {
 // meanwhile: the wait now holds the queue as a submit does. Not with mutex_
 // held: queue_present takes mutex_ inside queue_mutex_.
 void VulkanDevice::queue_idle() {
+    drain_jobs();
     std::lock_guard lock(queue_mutex_);
     vkQueueWaitIdle(queue_);
 }
