@@ -87,7 +87,8 @@ class Phone:
     def heat(self):
         """The prime core's clock limit now (MHz) and the skin's temperature."""
         text = self.sh("cat /sys/devices/system/cpu/cpu6/cpufreq/scaling_max_freq; "
-                       "dumpsys thermalservice | grep -E 'mName=VIRTUAL-SKIN,' | head -1")
+                       "dumpsys thermalservice | sed -n '/^Current temperatures/,$p' | grep -E 'mName=VIRTUAL-SKIN,' "
+                       "| head -1")  # the cached ones above them move only with the throttling status
         cap = re.match(r"(\d+)", text)
         skin = re.search(r"mValue=([\d.]+)", text)
         return int(cap[1]) // 1000 if cap else 0, float(skin[1]) if skin else 0.0
@@ -219,7 +220,7 @@ def play(phone, args):
     if not args.no_perf:
         perf = subprocess.Popen(
             [phone.adb, "shell", f"cat /proc/uptime; simpleperf stat --app {PKG} --per-thread -e instructions,"
-             "cpu-cycles,task-clock --interval 500 --interval-only-values --duration {150 + held} 2>/dev/null"],
+             f"cpu-cycles,task-clock --interval 500 --interval-only-values --duration {150 + held} 2>/dev/null"],
             stdout=text, env=phone.env)
     if args.shots:
         run.shot(args.shots, "map-near")

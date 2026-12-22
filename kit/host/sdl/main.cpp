@@ -2352,9 +2352,14 @@ int service(double seconds) {
     bool first = true;
     for (;;) {
         bool got;
-        if (first && seconds > 0.0)
+        if (first && seconds > 0.0) {
+#ifdef __ANDROID__
+            // SDL waits whole milliseconds: the last part of one is slept here, not polled away.
+            if (seconds < 0.001)
+                SDL_DelayNS(Uint64(seconds * 1e9));
+#endif
             got = SDL_WaitEventTimeout(&event, int(seconds * 1000.0));
-        else
+        } else
             got = SDL_PollEvent(&event);
         first = false;
         if (!got)
@@ -3987,6 +3992,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, RECOMP_APP_NAME ": SDL_Init failed: %s\n", SDL_GetError());
         return 3;
     }
+#ifdef __ANDROID__
+    // SDL 3.4 ends every pump by queueing a poll sentinel, and on Android queueing anything ends the wait
+    // for events: SDL_WaitEventTimeout wakes itself and spins to its deadline, a core at full clock through
+    // every pause of the frame limit. Without the sentinel (which only bounds an SDL_PollEvent loop) it sleeps.
+    SDL_SetEventEnabled(SDL_EVENT_POLL_SENTINEL, false);
+#endif
     os_audio_on_service_restart(audio_service_restarted);
     // While the settings page is up it owns the pad; the game sees nothing held.
     controls::gamepad_set_suppressed_query([] { return host_page_visible(); });
