@@ -717,6 +717,18 @@ enum LauncherCatalog {
    "pl": "Od następnego uruchomienia",
    "zh-Hans": "下次启动时生效"
   },
+  "nextGameStart": {
+   "en": "Takes effect the next time a game starts",
+   "ru": "Применится при следующем запуске игры",
+   "cs": "Projeví se při příštím spuštění hry",
+   "de": "Gilt ab dem nächsten Spielstart",
+   "es": "Se aplica la próxima vez que inicies un juego",
+   "fr": "Prend effet au prochain lancement d’un jeu",
+   "it": "Ha effetto dal prossimo avvio di un gioco",
+   "hu": "A játék következő indításakor lép életbe",
+   "pl": "Zadziała przy następnym uruchomieniu gry",
+   "zh-Hans": "下次启动游戏时生效"
+  },
   "gpuSkin": {
    "en": "Model animation",
    "ru": "Анимация моделей",
@@ -1686,6 +1698,54 @@ enum LauncherCatalog {
    "pl": "Wydajność",
    "zh-Hans": "性能优先"
   },
+  "shadows": {
+   "en": "Shadows",
+   "ru": "Тени",
+   "cs": "Stíny",
+   "de": "Schatten",
+   "es": "Sombras",
+   "fr": "Ombres",
+   "it": "Ombre",
+   "hu": "Árnyékok",
+   "pl": "Cienie",
+   "zh-Hans": "阴影"
+  },
+  "shadowsOriginal": {
+   "en": "Original",
+   "ru": "Как в оригинале",
+   "cs": "Původní",
+   "de": "Original",
+   "es": "Originales",
+   "fr": "D’origine",
+   "it": "Originali",
+   "hu": "Eredeti",
+   "pl": "Oryginalne",
+   "zh-Hans": "原版"
+  },
+  "shadowsSoft": {
+   "en": "Soft",
+   "ru": "Мягкие",
+   "cs": "Měkké",
+   "de": "Weich",
+   "es": "Suaves",
+   "fr": "Douces",
+   "it": "Morbide",
+   "hu": "Lágy",
+   "pl": "Miękkie",
+   "zh-Hans": "柔和"
+  },
+  "shadowsDetailed": {
+   "en": "Soft, detailed",
+   "ru": "Мягкие и чёткие",
+   "cs": "Měkké a detailní",
+   "de": "Weich, detailliert",
+   "es": "Suaves y detalladas",
+   "fr": "Douces et détaillées",
+   "it": "Morbide e dettagliate",
+   "hu": "Lágy, részletes",
+   "pl": "Miękkie i szczegółowe",
+   "zh-Hans": "柔和且精细"
+  },
   "installerOnPhone": {
    "en": "The GOG installer can only be unpacked on a Mac for now. Install the game there (or on Windows) and add the installed game's folder here.",
    "ru": "Распаковать GOG-инсталлятор пока можно только на Mac. Установите игру там (или в Windows) и добавьте сюда папку установленной игры.",
@@ -1727,16 +1787,16 @@ enum LauncherCatalog {
    "zh-Hans": "从 GOG.com 安装：登录后，应用会下载你拥有的游戏。已经有文件了？用“文件”App 或访达将你的 GOG 离线安装程序（setup_….exe 及其 …-1.bin）拷贝到本设备，然后在这里选择这两个文件或它们所在的文件夹。已安装游戏的文件夹也可以。"
   },
   "notFoundDetail.iosInstaller.android": {
-   "en": "Copy your GOG offline installer (setup_….exe with its …-1.bin) to this device, then choose both files or their folder here. A folder with the installed game works too.",
-   "ru": "Скопируйте офлайн-инсталлятор GOG (setup_….exe и его …-1.bin) на устройство и выберите здесь оба файла или их папку. Подойдёт и папка установленной игры.",
-   "cs": "Zkopírujte offline instalátor GOG (setup_….exe s jeho …-1.bin) do zařízení a pak zde vyberte oba soubory nebo jejich složku. Poslouží i složka s nainstalovanou hrou.",
-   "de": "Kopiere deinen GOG-Offline-Installer (setup_….exe mit der zugehörigen …-1.bin) auf dieses Gerät und wähle hier beide Dateien oder ihren Ordner aus. Ein Ordner mit dem installierten Spiel geht auch.",
-   "es": "Copia tu instalador offline de GOG (setup_….exe con su …-1.bin) a este dispositivo y luego elige aquí ambos archivos o su carpeta. También sirve una carpeta con el juego instalado.",
-   "fr": "Copiez votre installeur hors ligne GOG (setup_….exe avec son …-1.bin) sur cet appareil, puis choisissez ici les deux fichiers ou leur dossier. Un dossier contenant le jeu installé convient aussi.",
-   "it": "Copia l’installer offline GOG (setup_….exe con il relativo …-1.bin) su questo dispositivo, poi scegli qui entrambi i file o la loro cartella. Va bene anche una cartella con il gioco installato.",
-   "hu": "Másold a GOG offline telepítőt (setup_….exe a hozzá tartozó …-1.bin fájllal) erre az eszközre, majd válaszd ki itt mindkét fájlt vagy a mappájukat. A telepített játék mappája is megfelel.",
-   "pl": "Skopiuj instalator offline GOG (setup_….exe z jego …-1.bin) na to urządzenie, a potem wybierz tutaj oba pliki albo ich folder. Folder z zainstalowaną grą też się nada.",
-   "zh-Hans": "将你的 GOG 离线安装程序（setup_….exe 及其 …-1.bin）拷贝到本设备，然后在这里选择这两个文件或它们所在的文件夹。已安装游戏的文件夹也可以。"
+   "en": "Sign in to GOG.com and the app downloads the games you own. Have the files already? Choose the GOG installer (setup_….exe with its …-1.bin) or a folder with the installed game.",
+   "ru": "Войдите в GOG.com, и приложение скачает купленные игры. Файлы уже есть? Выберите инсталлятор GOG (setup_….exe и его …-1.bin) или папку установленной игры.",
+   "cs": "Přihlaste se na GOG.com a aplikace stáhne hry, které vlastníte. Soubory už máte? Vyberte instalátor GOG (setup_….exe s jeho …-1.bin) nebo složku s nainstalovanou hrou.",
+   "de": "Melde dich bei GOG.com an, und die App lädt die Spiele herunter, die du besitzt. Hast du die Dateien schon? Wähle den GOG-Installer (setup_….exe mit der zugehörigen …-1.bin) oder einen Ordner mit dem installierten Spiel.",
+   "es": "Inicia sesión en GOG.com y la aplicación descargará tus juegos. ¿Ya tienes los archivos? Elige el instalador de GOG (setup_….exe con su …-1.bin) o una carpeta con el juego instalado.",
+   "fr": "Connectez-vous à GOG.com et l’application télécharge vos jeux. Vous avez déjà les fichiers ? Choisissez l’installeur GOG (setup_….exe avec son …-1.bin) ou un dossier contenant le jeu installé.",
+   "it": "Accedi a GOG.com e l’app scarica i giochi che possiedi. Hai già i file? Scegli l’installer GOG (setup_….exe con il relativo …-1.bin) o una cartella con il gioco installato.",
+   "hu": "Jelentkezz be a GOG.com-ra, és az alkalmazás letölti a meglévő játékaidat. Már megvannak a fájlok? Válaszd ki a GOG telepítőt (setup_….exe a hozzá tartozó …-1.bin fájllal) vagy a telepített játék mappáját.",
+   "pl": "Zaloguj się do GOG.com, a aplikacja pobierze twoje gry. Masz już pliki? Wybierz instalator GOG (setup_….exe z jego …-1.bin) albo folder z zainstalowaną grą.",
+   "zh-Hans": "登录 GOG.com，应用会下载你拥有的游戏。已经有文件了？请选择 GOG 安装程序（setup_….exe 及其 …-1.bin）或已安装游戏的文件夹。"
   },
   "phasePatching": {
    "en": "Applying the update",

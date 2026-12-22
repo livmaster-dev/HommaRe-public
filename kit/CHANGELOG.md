@@ -1,5 +1,29 @@
 # Changelog
 
+## The Android launcher on a phone held sideways
+
+- `Look::phone` (`launcher/linux/layout.h`): a window 560 or more points wide
+  and 300 to 560 tall gets a layout of its own, at its own points, instead of
+  the desktop's picture shrunk to 54-58 %: the header over the games' list,
+  the selected game's panel beside them, made of the square layout's parts.
+  Play is 56 points tall, every other button a finger's; clear of the
+  camera's cutout. Settings, GOG.com, the progress and notices follow
+  (`Look::panels()`): Done in the settings' head, a row's name beside its
+  choices, an install's steps side by side, the legal line and the version
+  in the *Game* section.
+- What the launcher keeps clear of on Android is the camera's cutout and the
+  system bars that show (`RecompActivity.launcherInsets`), not SDL's safe
+  area, which counts the edges' gestures too; so on the square one as well.
+- Without the game's textures (the first run) it is the same layout, flat.
+- Chinese on Android: the system's Noto Sans CJK is the variable CFF2 one,
+  which stb_truetype cannot read, so characters no face of the kit's has are
+  drawn by Android's own text (`set_system_glyphs`,
+  `RecompActivity.launcherGlyph`).
+- The settings say when they count ("the next time a game starts"), not in
+  the *Language* section, which counts at once; Export and Import beside each
+  other; the main button is as wide as its words need. On Android a game not
+  installed names the GOG.com download first.
+
 ## Saves kept in step with a synced folder (iCloud Drive)
 
 - `host/cloud_saves.h`: when `RECOMP_CLOUD_SAVES_DIR` names a folder, the

@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <tuple>
 #include <unordered_map>
 
 // Static, as the runtime's GDI has its own copy; most of it goes unused here.
@@ -113,6 +114,7 @@ const Candidate kSymbols[] = {
     {"DejaVuSans.ttf", 1}, {"LiberationSans-Regular.ttf", 1}, {"FreeSans.ttf", 1}};
 
 std::string g_font_dir;
+SystemGlyphs g_system_glyphs;
 std::vector<std::unique_ptr<LoadedFont>> g_fonts;
 
 std::string lower(std::string s) {
@@ -266,7 +268,8 @@ float pixel_scale(const LoadedFont *f, const Font &font) {
 
 struct Glyph {
     LoadedFont *font = nullptr;
-    int index = 0;
+    int index = 0;       // the character itself where the system draws it
+    bool system = false; // drawn by the system (set_system_glyphs)
 };
 
 Glyph glyph(Face face, uint32_t cp) {
@@ -274,6 +277,8 @@ Glyph glyph(Face face, uint32_t cp) {
     for (LoadedFont *f : c)
         if (int g = stbtt_FindGlyphIndex(&f->info, int(cp)))
             return {f, g};
+    if (cp >= 0x2e80 && g_system_glyphs)
+        return {nullptr, int(cp), true};
     return {c.empty() ? nullptr : c.front(), 0};
 }
 
@@ -313,6 +318,23 @@ const Bitmap &bitmap(const Glyph &g, float scale, float shift) {
     return g_bitmaps.emplace(key, std::move(b)).first->second;
 }
 
+// A character as the system draws it, kept: empty where it has none.
+const SystemGlyph &system_glyph(uint32_t cp, const Font &font) {
+    static std::map<std::tuple<uint32_t, float, bool>, SystemGlyph> kept;
+    const bool bold = spec(font.face).bold;
+    const auto key = std::make_tuple(cp, font.size, bold);
+    auto it = kept.find(key);
+    if (it != kept.end())
+        return it->second;
+    if (kept.size() > 5000)
+        kept.clear();
+    SystemGlyph g;
+    if (!g_system_glyphs(cp, font.size, bold, &g) ||
+        g.px.size() != size_t(std::max(0, g.w)) * size_t(std::max(0, g.h)))
+        g = SystemGlyph{{}, 0, 0, 0, 0, font.size};
+    return kept.emplace(key, std::move(g)).first->second;
+}
+
 // Each character's glyph and its advance to the next (kerning and tracking in).
 struct Laid {
     std::vector<Glyph> glyphs;
@@ -326,7 +348,9 @@ Laid lay(const std::vector<uint32_t> &cps, const Font &font) {
     for (size_t i = 0; i < cps.size(); ++i) {
         const Glyph g = glyph(font.face, cps[i]);
         float adv = 0;
-        if (g.font) {
+        if (g.system) {
+            adv = system_glyph(cps[i], font).advance;
+        } else if (g.font) {
             const float scale = pixel_scale(g.font, font);
             int advance = 0, lsb = 0;
             stbtt_GetGlyphHMetrics(&g.font->info, g.index, &advance, &lsb);
@@ -382,6 +406,10 @@ bool closing(uint32_t cp) {
 
 void set_font_dir(const std::string &dir) {
     g_font_dir = dir;
+}
+
+void set_system_glyphs(SystemGlyphs glyphs) {
+    g_system_glyphs = std::move(glyphs);
 }
 
 std::string face_file(Face face) {
@@ -477,7 +505,12 @@ float draw_text(Canvas &canvas, float x, float y, const std::string &utf8, const
     float pen = x;
     for (size_t i = 0; i < cps.size(); ++i) {
         const Glyph &g = l.glyphs[i];
-        if (g.font && cps[i] != ' ') {
+        if (g.system) {
+            const SystemGlyph &b = system_glyph(cps[i], font);
+            if (!b.px.empty())
+                canvas.coverage(int(std::lround(pen)) + b.x, baseline + b.y, b.w, b.h, b.px.data(),
+                                b.w, color);
+        } else if (g.font && cps[i] != ' ') {
             const float scale = pixel_scale(g.font, font);
             const int ix = int(std::floor(pen));
             const Bitmap &b = bitmap(g, scale, pen - float(ix));

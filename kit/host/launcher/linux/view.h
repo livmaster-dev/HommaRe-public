@@ -49,12 +49,12 @@ class View {
     // shrinking to a strip: how far, in the window's points, and which one.
     float modal_scroll_ = 0, modal_scroll_max_ = 0;
     std::string modal_shown_;
-    // A square window's settings: the section shown (Look::square). Its
+    // The settings of a Look::panels() window: the section shown. Its
     // progress: the first step of the install under way, a Progress::Phase
     // (-1 none yet).
     int square_section_ = 0, progress_first_ = -1;
     // What the system keeps clear of the window (its camera's cutout), in
-    // points: the bridge sets it from the window's safe area.
+    // points: the bridge sets it from the system's insets.
     Insets safe_;
     // The square settings' box, and the state it was measured for.
     Box square_box_;

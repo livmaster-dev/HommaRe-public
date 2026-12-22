@@ -18,6 +18,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -295,8 +296,8 @@ void test_layout() {
     CHECK(l.skinned && l.wide && l.scale == 1 && l.width == 1280);
     l = choose_look(960, 640, true);
     CHECK(l.skinned && l.scale < 1 && l.width >= 1200 - 0.01f && l.height >= 760 - 0.01f);
-    l = choose_look(700, 400, true); // sideways, small: still the game's look
-    CHECK(l.skinned && !l.wide);
+    l = choose_look(960, 280, true); // sideways, lower than any phone: the flat column
+    CHECK(!l.skinned && !l.panels());
     l = choose_look(600, 800, true); // upright: the flat column
     CHECK(!l.skinned && !l.wide && l.scale == 1);
     l = choose_look(1280, 800, false);
@@ -324,7 +325,29 @@ void test_layout() {
     CHECK(square_window(600, 500) && !square_window(605, 500)); // 1.2, 1.21
     CHECK(!square_window(425, 500));                            // 0.85, the shorter side under 480
     CHECK(square_window(510, 600) && !square_window(504, 600)); // 0.85, 0.84
-    // Phones, tablets, desktop windows and 21:9 keep their layouts.
+    // A phone held sideways: its own layout in either look, at its own points.
+    for (auto size : {std::pair<float, float>{994, 443}, {914, 411}, {783, 495}, {640, 360},
+                      {700, 400}})
+        for (bool skin : {true, false}) {
+            l = choose_look(size.first, size.second, skin);
+            CHECK(l.phone && l.panels() && !l.square && l.skinned == skin && l.scale == 1 &&
+                  l.width == size.first && l.height == size.second);
+        }
+    // Upright, a tablet, a desktop window: not a phone's.
+    for (auto size : {std::pair<float, float>{411, 914}, {960, 600}, {1280, 800}, {960, 640},
+                      {852, 883}, {540, 400}, {900, 299}})
+        CHECK(!phone_window(size.first, size.second));
+    CHECK(phone_window(900, 559) && !phone_window(900, 560));
+    // Its content clear of the cutout, its dialogs inside that and centred.
+    Box pc = phone_content(994, 443, {0, 0, 62, 0});
+    CHECK(pc.x == 16 && pc.y == 12 && pc.w == 900 && pc.h == 419);
+    CHECK(phone_content(1200, 500).w == phone::kMaxWidth && phone_content(1200, 500).x == 100);
+    Box pd = phone_dialog(994, 443, 2000, {0, 0, 62, 0});
+    CHECK(pd.w == phone::kDialog && pd.x == 76 && pd.h == 419 && pd.y == 12);
+    pd = phone_dialog(640, 360, 200);
+    CHECK(pd.w == 608 && pd.h == 200 && pd.y == 80);
+    CHECK(phone_list_width(608) == phone::kListMin && phone_list_width(1000) == phone::kListMax);
+    // Phones, tablets, desktop windows and 21:9 are not square.
     for (auto size : {std::pair<float, float>{915, 412},
                       {412, 915},
                       {1280, 800},
@@ -406,6 +429,32 @@ void test_text() {
     for (int i = 0; i < 200 * 40; ++i)
         lit += c.pixels()[i * 4] > 128;
     CHECK(lit > 100);
+
+    // The system's glyphs (Android's text): asked for what no face here has,
+    // once at a size; the rest stays the faces'. U+2FA1D: in none of them.
+    const std::string rare = "\xf0\xaf\xa8\x9d";
+    int asked = 0, others = 0;
+    set_system_glyphs([&](uint32_t cp, float size, bool, SystemGlyph *out) {
+        ++asked;
+        others += cp < 0x2e80;
+        out->w = out->h = int(size);
+        out->y = -out->h;
+        out->advance = size + 2;
+        out->px.assign(size_t(out->w) * size_t(out->h), 255);
+        return true;
+    });
+    const Font flat{Face::Sans, 20};
+    CHECK(std::fabs(text_width(rare, flat) - 22) < 0.01f);
+    CHECK(std::fabs(text_width("Play" + rare, flat) - text_width("Play", flat) - 22) < 0.01f);
+    c.clear({0, 0, 0, 255});
+    draw_text(c, 5, 30, rare, flat, {255, 255, 255, 255});
+    CHECK(c.pixels()[(15 * 200 + 10) * 4] == 255 && c.pixels()[(5 * 200 + 10) * 4] == 0);
+    CHECK(asked == 1 && others == 0);
+    CHECK(wrap_text(rare + rare + rare, 50, flat).size() == 2);
+    // None from it either: an empty square's width, nothing drawn.
+    set_system_glyphs([](uint32_t, float, bool, SystemGlyph *) { return false; });
+    CHECK(text_width(rare, {Face::Sans, 24}) == 24);
+    set_system_glyphs({});
 }
 
 // Runs what the model's threads hand back until `done` or five seconds.
@@ -568,6 +617,51 @@ void test_model_and_screens() {
     v.key(SDLK_ESCAPE, 0);
     CHECK(!v.settings_shown());
     m.set_language("");
+
+    // A phone held sideways (Look::phone): a tap on a row of the list picks
+    // its game, each row at least a finger tall; Settings' last section.
+    for (auto size : {std::pair<int, int>{640, 360}, {914, 411}, {994, 443}, {783, 495}}) {
+        canvas.resize(size.first, size.second, true);
+        m.select("alpha");
+        v.leave();
+        v.draw(canvas, 1);
+        CHECK(canvas.pixels()[3] == 255);
+        std::map<std::string, int> tall;
+        // (from under the header, whose buttons end 60 points down).
+        for (float y = 64; y < float(size.second); y += 1) {
+            m.select("");
+            v.press(140, y);
+            v.release(140, y);
+            if (!m.selected_id().empty())
+                ++tall[m.selected_id()];
+        }
+        m.select("alpha");
+        v.leave();
+        v.draw(canvas, 1);
+        CHECK(tall.size() == 3);
+        for (const auto &row : tall)
+            CHECK(row.second >= 48);
+        for (float y = float(size.second) - 1; y > 0 && m.selected_id() == "alpha"; y -= 4)
+            if (v.pointer(140, y)) {
+                v.press(140, y);
+                v.release(140, y);
+            }
+        CHECK(m.selected_id() == "gamma");
+        v.settings_ = true;
+        v.square_section_ = 0;
+        v.leave();
+        v.draw(canvas, 1);
+        const int x = (size.first - int(std::min(phone::kDialog, float(size.first - 32)))) / 2 + 60;
+        for (int y = size.second - 1; y > 0 && v.square_section_ == 0; y -= 4)
+            if (v.pointer(float(x), float(y))) {
+                v.press(float(x), float(y));
+                v.release(float(x), float(y));
+            }
+        CHECK(v.square_section_ == 2);
+        v.draw(canvas, 1);
+        v.key(SDLK_RETURN, 0); // Done
+        CHECK(!v.settings_shown());
+    }
     unsetenv("RECOMP_LAUNCHER_GAMES_DIR");
     unsetenv("RECOMP_LAUNCHER_SKIN");
 }
