@@ -4,6 +4,32 @@ What changed for players in each release of HommaRe. The builds are in
 [Releases](../../releases); the recompilation kit underneath keeps its own notes in
 [kit/CHANGELOG.md](kit/CHANGELOG.md).
 
+## Unreleased
+
+- **Faster on Mac, iPhone and iPad.** On a Mac, measured against 0.1-playable-457 with
+  the same map, town and battle: a battle asks 19 % less of the processor for a frame
+  (85 → 101 frames a second), one full of spell effects 37-44 % less (46-54 → 79-84),
+  the map 7-11 % less. The picture is the same: the game's own code was made cheaper to
+  run, and swords, shields, armour and other parts that move as one piece are placed by
+  the graphics chip.
+- **Softer shadows on a Mac, if you like:** *Settings → Shadows* in the launcher has
+  *Original* (as before, and the default), *Soft*, and *Soft, detailed*, which also
+  draws the shadows at twice the size.
+- **Arena** (the original game): the +2 to Attack or Defence is given. The game marked
+  the Arena as visited before asking, and then gave nothing.
+- **With a frame limit the picture is not sent to the screen again when nothing in it
+  changed:** at 60 on a 144 Hz screen the same frame went out twice, which cost the
+  graphics chip work and made Metal's own counter show 105 frames (issue #62).
+- **The native menus' panels** have an even slate behind their text, where the game's
+  gray picture was stretched into streaks.
+- **iPhone and iPad:** the log goes straight to its file, so a report after a crash has
+  its last lines.
+- **Android and Chromebook, experimental:** one APK for the three games, by
+  [DigitalCyberSoft](https://github.com/DigitalCyberSoft) and us: the launcher with the
+  installation from GOG.com or from GOG's installers, the phone interface, the touch
+  layer, the native menus and the command buttons, on phones, tablets, foldables and
+  Chromebooks. See the README for how to build it.
+
 ## 0.1-playable-457 (2026-11-12)
 
 - **The launcher's settings fit their page on an opened foldable iPhone:** the list had
