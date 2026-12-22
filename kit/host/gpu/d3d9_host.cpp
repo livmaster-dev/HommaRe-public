@@ -303,8 +303,7 @@ class RenderThread {
                 b->clear();
                 lock.lock();
                 busy_ = false;
-                if (spare_.size() < 8)
-                    spare_.push_back(std::move(b));
+                keep_spare(b);
             }
             caller_draining_ = false;
         } else {
@@ -376,8 +375,7 @@ class RenderThread {
             b->clear();
             lock.lock();
             busy_ = false;
-            if (spare_.size() < 8)
-                spare_.push_back(std::move(b));
+            keep_spare(b);
         }
         idle_cv_.notify_all();
     }
@@ -387,15 +385,20 @@ class RenderThread {
         if (filling_->commands.empty())
             return;
         std::unique_ptr<Batch> next;
+        bool wake;
         {
             std::lock_guard<std::mutex> lock(m_);
+            // A wake-up is a system call: only for a worker that sleeps, once.
+            wake = waiting_;
+            waiting_ = false;
             queue_.push_back(std::move(filling_));
             if (!spare_.empty()) {
                 next = std::move(spare_.back());
                 spare_.pop_back();
             }
         }
-        work_cv_.notify_one();
+        if (wake)
+            work_cv_.notify_one();
         ++g_queue_stats.batches;
         if (!next)
             ++g_queue_stats.fresh;
@@ -426,7 +429,11 @@ class RenderThread {
 #endif
         std::unique_lock<std::mutex> lock(m_);
         for (;;) {
-            work_cv_.wait(lock, [this] { return !queue_.empty() && !caller_draining_; });
+            while (queue_.empty() || caller_draining_) {
+                waiting_ = true;
+                work_cv_.wait(lock);
+            }
+            waiting_ = false;
             std::unique_ptr<Batch> b = std::move(queue_.front());
             queue_.pop_front();
             busy_ = true;
@@ -435,8 +442,7 @@ class RenderThread {
             b->clear();
             lock.lock();
             busy_ = false;
-            if (spare_.size() < 8)
-                spare_.push_back(std::move(b));
+            keep_spare(b);
             if (queue_.empty() || caller_draining_)
                 idle_cv_.notify_all();
         }
@@ -550,6 +556,13 @@ class RenderThread {
     std::vector<std::unique_ptr<Batch>> spare_;
     std::unique_ptr<Batch> filling_ = std::make_unique<Batch>();
     bool busy_ = false;
+    // m_ held. Keeps a batch for reuse: a busy frame queues more than eight, and
+    // the ones over went back to the system, a megabyte mapped and unmapped each time.
+    void keep_spare(std::unique_ptr<Batch> &b) {
+        if (spare_.size() < 8 || (spare_.size() < 32 && b->bytes.capacity() <= (2u << 20)))
+            spare_.push_back(std::move(b));
+    }
+    bool waiting_ = false; // m_ held: the worker sleeps and nobody has woken it yet
     bool caller_drains_ = false;  // sync(): the caller runs what is queued (set once at start)
     bool caller_draining_ = false; // m_ held: a sync() caller is running the queue; the worker takes nothing
 };
