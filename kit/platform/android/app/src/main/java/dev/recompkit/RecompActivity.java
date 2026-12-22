@@ -966,7 +966,7 @@ public class RecompActivity extends SDLActivity {
             final float dp = getResources().getDisplayMetrics().density;
             android.widget.RelativeLayout.LayoutParams lp =
                 new android.widget.RelativeLayout.LayoutParams(v.widthPx(), v.heightPx());
-            lp.leftMargin = Math.round((float) doc.optDouble("x") * dp);
+            lp.leftMargin = Math.round((float) doc.optDouble("x") * dp) - v.overLeftPx();
             lp.topMargin = Math.round((float) doc.optDouble("y") * dp);
             // Right over the game's picture, under a native screen.
             int at = mSurface != null ? mLayout.indexOfChild(mSurface) + 1 : 0;

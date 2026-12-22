@@ -137,6 +137,9 @@ final class ControlPanelView extends View {
     private Cell arrow;
     private boolean collapsed;
     private float fold = 0; // 0 open, 1 folded
+    // The arrow hangs over the frame's corner; the view, drawn into a bitmap of
+    // its own size, reaches that much past the frame, or the arrow is cut there.
+    private int overLeft, overBottom;
     private ValueAnimator folding;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -232,6 +235,8 @@ final class ControlPanelView extends View {
                       arrow.cy - Math.max(22 * dp, (float) a.optDouble("radius") * s),
                       arrow.cx + Math.max(22 * dp, (float) a.optDouble("radius") * s),
                       arrow.cy + Math.max(22 * dp, (float) a.optDouble("radius") * s));
+        overLeft = (int) Math.ceil(Math.max(0, -arrow.button.left) + dp);
+        overBottom = (int) Math.ceil(Math.max(0, arrow.button.bottom - h) + dp);
         collapsed = prefs.getBoolean("collapsed", false);
         fold = collapsed ? 1 : 0;
         frameBitmap = stretched(art.image("frame", null));
@@ -241,13 +246,18 @@ final class ControlPanelView extends View {
         return o == null ? 0 : o.optDouble(key);
     }
 
-    /** The view's size in px. */
+    /** The view's size in px, the arrow's overhang with it. */
     int widthPx() {
-        return (int) Math.ceil(w);
+        return (int) Math.ceil(w) + overLeft;
     }
 
     int heightPx() {
-        return (int) Math.ceil(h);
+        return (int) Math.ceil(h) + overBottom;
+    }
+
+    /** How far the view begins to the left of its frame, in px. */
+    int overLeftPx() {
+        return overLeft;
     }
 
     private Cell cell(int k, int cols, float left, float top, float cw, float ch, Bitmap normal, Bitmap pushed,
@@ -347,6 +357,7 @@ final class ControlPanelView extends View {
     // ---- drawing --------------------------------------------------------------
     @Override
     protected void onDraw(Canvas canvas) {
+        canvas.translate(overLeft, 0);
         if (fold < 1) {
             canvas.save();
             // Folded, the frame and the cells shrink into the arrow.
@@ -416,7 +427,7 @@ final class ControlPanelView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        final float x = e.getX(), y = e.getY();
+        final float x = e.getX() - overLeft, y = e.getY();
         switch (e.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
             down = hit(x, y);
@@ -523,9 +534,9 @@ final class ControlPanelView extends View {
         bg.setCornerRadius(8 * dp);
         tip.setBackground(bg);
         tip.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
-        final float ax = getX() + c.cx, ay = getY() + c.cy;
+        final float left = getX() + overLeft, ax = left + c.cx, ay = getY() + c.cy;
         final boolean right = ax < parent.getWidth() / 2f;
-        tip.setX(right ? getX() + c.box.right + 8 * dp : getX() + c.box.left - 8 * dp - tip.getMeasuredWidth());
+        tip.setX(right ? left + c.box.right + 8 * dp : left + c.box.left - 8 * dp - tip.getMeasuredWidth());
         tip.setY(ay - tip.getMeasuredHeight() / 2f);
         parent.addView(tip, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                                                        ViewGroup.LayoutParams.WRAP_CONTENT));
