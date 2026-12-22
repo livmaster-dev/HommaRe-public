@@ -15,11 +15,13 @@
 // unhandled-exception report naming the thrown type. That is enough to learn
 // whether the game throws during normal play before modelling MSVC's
 // FuncInfo/unwind-map machinery.
+#include "../platform/os.h"
 #include "imports.h"
 #include "memory.h"
 #include "seh.h"
 #include "ucrt_internal.h"
 #include "win32.h"
+#include <atomic>
 #include <string>
 
 namespace {
@@ -169,6 +171,32 @@ void v_RTtypeid(X86 *c) {
         LOGW("vcruntime: typeid of %08x, which has no RTTI (std::bad_typeid)", arg(c, 0));
     set_eax(c, col ? rd32(col + 12) : 0);
 }
+// The casts already worked out. Without a virtual base in the hierarchy the
+// answer depends on the vftable, the types and VfDelta alone: a distance from
+// the pointer, or none. A game asks the same few hundred questions thousands
+// of times a frame, and each walked the hierarchy.
+struct CastAnswer {
+    uint32_t vft = 0, col = 0, delta = 0, src = 0, target = 0;
+    int32_t to = 0;
+    bool null = false;
+};
+CastAnswer &cast_answer(uint32_t vft, uint32_t delta, uint32_t src, uint32_t target) {
+    static thread_local CastAnswer answers[1024];
+    const uint32_t h = (vft ^ (target << 7) ^ (src << 13) ^ delta) * 0x9e3779b1u;
+    return answers[h >> 22];
+}
+// Whether every base of the class stands at a fixed place in it.
+bool fixed_bases(uint32_t col) {
+    if (rd32(col + 8))
+        return false;
+    const uint32_t chd = rd32(col + 16), count = rd32(chd + 8), bases = rd32(chd + 12);
+    if (count >= 4096)
+        return false;
+    for (uint32_t i = 0; i < count; ++i)
+        if ((int32_t)rd32(rd32(bases + 4 * i) + 12) >= 0)
+            return false;
+    return true;
+}
 // __RTDynamicCast(inptr, VfDelta, SrcType, TargetType, isReference)
 void v_RTDynamicCast(X86 *c) {
     uint32_t in = arg(c, 0), target = arg(c, 3);
@@ -183,6 +211,20 @@ void v_RTDynamicCast(X86 *c) {
     uint32_t obj = in;
     uint32_t col = locator_of(obj);
     uint32_t result = 0;
+    const uint32_t vft = col ? rd32(obj) : 0;
+    CastAnswer &known = cast_answer(vft, arg(c, 1), arg(c, 2), target);
+    // RECOMP_CAST_VERIFY=1 works every cast out all the same and compares.
+    static const bool verify = [] {
+        const char *v = recomp_env("CAST_VERIFY");
+        return v && v[0] == '1';
+    }();
+    const bool hit = col && known.vft == vft && known.col == col && known.delta == arg(c, 1) &&
+                     known.src == arg(c, 2) && known.target == target;
+    const uint32_t remembered = known.null ? 0 : in + (uint32_t)known.to;
+    if (hit && !verify && !(known.null && (is_ref || log_level() >= 2))) {
+        set_eax(c, remembered);
+        return;
+    }
     if (col) {
         uint32_t complete = complete_object(obj, col);
         uint32_t chd = rd32(col + 16);
@@ -239,6 +281,23 @@ void v_RTDynamicCast(X86 *c) {
                  type_name(target).c_str());
         log_once(key, "vcruntime: dynamic_cast at %08x of a %s (vfdelta %d) to %s: null",
                  rd32(c->r[R_ESP]), have.c_str(), (int32_t)arg(c, 1), type_name(target).c_str());
+    }
+    if (verify && hit) {
+        static std::atomic<uint64_t> checked{0}, wrong{0};
+        if (remembered != result)
+            ++wrong;
+        if (++checked % 1000000 == 0 || remembered != result)
+            fprintf(stderr, "[cast] %llu checked, %llu differing\n", (unsigned long long)checked.load(),
+                    (unsigned long long)wrong.load());
+    }
+    if (col && fixed_bases(col)) {
+        known.vft = vft;
+        known.col = col;
+        known.delta = arg(c, 1);
+        known.src = arg(c, 2);
+        known.target = target;
+        known.to = (int32_t)(result - in);
+        known.null = result == 0;
     }
     set_eax(c, result);
 }

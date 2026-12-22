@@ -550,9 +550,21 @@ struct Callback {
     uint32_t saved_esp, saved_eip, return_sp, profile_depth;
 };
 struct Callbacks {
-    std::vector<Callback *> stack;
+    std::vector<Callback *> stack, spare; // spare: ended, for the next calls
+    Callback *take() {
+        if (spare.empty())
+            return new Callback{};
+        Callback *call = spare.back();
+        spare.pop_back();
+        return call;
+    }
+    void drop(Callback *call) {
+        spare.push_back(call);
+    }
     ~Callbacks() {
         for (Callback *call : stack)
+            delete call;
+        for (Callback *call : spare)
             delete call;
     }
 };
@@ -565,7 +577,7 @@ uint32_t recomp_callback_depth(void) {
 
 void recomp_callback_truncate(uint32_t depth) {
     while (callbacks.stack.size() > depth) {
-        delete callbacks.stack.back();
+        callbacks.drop(callbacks.stack.back());
         callbacks.stack.pop_back();
     }
 }
@@ -573,7 +585,7 @@ void recomp_callback_truncate(uint32_t depth) {
 void recomp_callback_reset(X86 *c) {
     for (size_t i = callbacks.stack.size(); i-- > 0;)
         if (!c || callbacks.stack[i]->cpu == c) {
-            delete callbacks.stack[i];
+            callbacks.drop(callbacks.stack[i]);
             callbacks.stack.erase(callbacks.stack.begin() + i);
         }
 }
@@ -594,7 +606,7 @@ void recomp_callback_return(X86 *c) {
 }
 
 uint32_t guest_call(X86 *c, uint32_t fn, const uint32_t *args, int nargs) {
-    Callback *call = new Callback{};
+    Callback *call = callbacks.take();
     call->cpu = c;
     call->saved_esp = c->r[R_ESP];
     call->saved_eip = c->eip;
@@ -622,7 +634,7 @@ uint32_t guest_call(X86 *c, uint32_t fn, const uint32_t *args, int nargs) {
     c->r[R_ESP] = call->saved_esp;
     c->eip = call->saved_eip;
     callbacks.stack.pop_back();
-    delete call;
+    callbacks.drop(call);
     return eax;
 }
 
