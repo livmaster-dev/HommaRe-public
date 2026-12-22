@@ -14,6 +14,11 @@
 void homm5_anim_need_update(X86 *c);
 #define FN_0067c060 homm5_anim_need_update
 
+/* 005fa2f0: the game log's text writer; native/bench.c passes the benchmark
+ * scripts' section marks on to the host's log. */
+void homm5_log_text(X86 *c);
+#define FN_005fa2f0 homm5_log_text
+
 /* 0070cf80: the hover-tooltip delay getter (Options.Tooltips.HoverTimeout in
  * ms), asked by the top screen every frame. native/touch.c answers from the
  * host's touch state instead, so a resting finger shows a tooltip at once and
