@@ -8,6 +8,8 @@
 #pragma once
 #include "../launcher_canvas.h"
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -36,6 +38,20 @@ struct Font {
 // Where the fonts are looked for first (the app's resources/fonts), before
 // the system's folders. Set before the first text is measured.
 void set_font_dir(const std::string &dir);
+
+// One character drawn by the system: its coverage `w` by `h` with its corner
+// at x, y from the pen on the baseline, and the way to the next.
+struct SystemGlyph {
+    std::vector<uint8_t> px;
+    int w = 0, h = 0, x = 0, y = 0;
+    float advance = 0;
+};
+// Draws `cp` at `size` pixels; false where the system has no such character.
+using SystemGlyphs = std::function<bool(uint32_t cp, float size, bool bold, SystemGlyph *out)>;
+// Who draws the CJK characters no font file here has: Android's own text
+// (android_files.cpp), as its Noto Sans CJK is the variable CFF2 one.
+void set_system_glyphs(SystemGlyphs glyphs);
+
 // The file each face was found in ("" for the kit's own Open Sans), for the log.
 std::string face_file(Face face);
 

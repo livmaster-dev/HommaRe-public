@@ -10,6 +10,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -453,6 +454,75 @@ void share_logs() {
     }
     if (c)
         e->DeleteLocalRef(c);
+}
+
+namespace {
+
+// For what is asked at every frame: resolved once, on SDL's main thread
+// (where the launcher draws), as FindClass sees the app's own classes there.
+jclass drawing_activity(JNIEnv *e) {
+    static const jclass c = [e] {
+        jclass local = e->FindClass("dev/recompkit/RecompActivity");
+        jclass global = local ? static_cast<jclass>(e->NewGlobalRef(local)) : nullptr;
+        if (local)
+            e->DeleteLocalRef(local);
+        return global;
+    }();
+    return c;
+}
+
+bool threw(JNIEnv *e) {
+    if (!e->ExceptionCheck())
+        return false;
+    e->ExceptionDescribe();
+    e->ExceptionClear();
+    return true;
+}
+
+} // namespace
+
+bool system_insets(int out[4]) {
+    auto *e = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+    const jclass c = e ? drawing_activity(e) : nullptr;
+    static const jmethodID m = c ? e->GetStaticMethodID(c, "launcherInsets", "()[I") : nullptr;
+    auto four = m ? static_cast<jintArray>(e->CallStaticObjectMethod(c, m)) : nullptr;
+    if (!e || threw(e) || !four)
+        return false;
+    jint v[4] = {};
+    e->GetIntArrayRegion(four, 0, 4, v);
+    e->DeleteLocalRef(four);
+    std::copy(v, v + 4, out);
+    return !threw(e);
+}
+
+bool system_glyph(uint32_t cp, float size, bool bold, SystemGlyph *out) {
+    auto *e = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+    const jclass c = e ? drawing_activity(e) : nullptr;
+    static const jmethodID m = c ? e->GetStaticMethodID(c, "launcherGlyph", "(IFZ)[B") : nullptr;
+    auto bytes = m ? static_cast<jbyteArray>(
+                         e->CallStaticObjectMethod(c, m, jint(cp), jfloat(size), jboolean(bold)))
+                   : nullptr;
+    if (!e || threw(e) || !bytes)
+        return false;
+    int32_t box[4] = {};
+    constexpr jsize kHead = sizeof(float) + sizeof box;
+    const jsize n = e->GetArrayLength(bytes);
+    bool ok = n >= kHead;
+    if (ok) {
+        e->GetByteArrayRegion(bytes, 0, sizeof(float), reinterpret_cast<jbyte *>(&out->advance));
+        e->GetByteArrayRegion(bytes, sizeof(float), sizeof box, reinterpret_cast<jbyte *>(box));
+        out->x = box[0];
+        out->y = box[1];
+        out->w = box[2];
+        out->h = box[3];
+        out->px.resize(size_t(n - kHead));
+        ok = out->px.size() == size_t(out->w) * size_t(out->h);
+        if (ok && n > kHead)
+            e->GetByteArrayRegion(bytes, kHead, n - kHead,
+                                  reinterpret_cast<jbyte *>(out->px.data()));
+    }
+    e->DeleteLocalRef(bytes);
+    return ok;
 }
 
 std::string data_dir() {

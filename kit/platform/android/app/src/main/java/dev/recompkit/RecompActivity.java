@@ -5,6 +5,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
@@ -24,6 +29,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -895,6 +902,62 @@ public class RecompActivity extends SDLActivity {
         final RecompActivity a = sActivity;
         if (a != null)
             Logs.share(a);
+    }
+
+    /**
+     * What covers the window's edges now, in pixels: the camera's cutout and the system bars while
+     * they show (left, top, right, bottom). SDL's safe area counts the edges' gestures too, which
+     * a full screen launcher draws under: some 40 to 70 points of a phone's 400. Null before the
+     * window is up.
+     */
+    public static int[] launcherInsets() {
+        final RecompActivity a = sActivity;
+        final WindowInsets insets =
+                a == null ? null : a.getWindow().getDecorView().getRootWindowInsets();
+        if (insets == null)
+            return null;
+        if (Build.VERSION.SDK_INT >= 30) {
+            final android.graphics.Insets i = insets.getInsets(
+                    WindowInsets.Type.displayCutout() | WindowInsets.Type.systemBars());
+            return new int[] {i.left, i.top, i.right, i.bottom};
+        }
+        final android.view.DisplayCutout c = insets.getDisplayCutout();
+        return c == null ? new int[4]
+                         : new int[] {c.getSafeInsetLeft(), c.getSafeInsetTop(),
+                                      c.getSafeInsetRight(), c.getSafeInsetBottom()};
+    }
+
+    /**
+     * A character of the launcher's words no font file of its own has (Chinese), as Android draws
+     * it at `size` pixels (host/launcher/linux/android_files.cpp system_glyph): its advance as a
+     * float, its box's x, y, width and height as ints, then the box's coverage by rows. Null where
+     * the system has no such character.
+     */
+    public static byte[] launcherGlyph(int cp, float size, boolean bold) {
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // Simplified Chinese's shapes of the characters the CJK languages share.
+        paint.setTextLocale(java.util.Locale.SIMPLIFIED_CHINESE);
+        paint.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        paint.setTextSize(size);
+        final String s = new String(Character.toChars(cp));
+        if (!paint.hasGlyph(s))
+            return null;
+        final Rect box = new Rect();
+        paint.getTextBounds(s, 0, s.length(), box);
+        final int w = Math.max(0, box.width()), h = Math.max(0, box.height());
+        final ByteBuffer out = ByteBuffer.allocate(20 + w * h).order(ByteOrder.nativeOrder());
+        out.putFloat(paint.measureText(s)).putInt(box.left).putInt(box.top).putInt(w).putInt(h);
+        if (w > 0 && h > 0) {
+            final Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8);
+            new Canvas(bitmap).drawText(s, -box.left, -box.top, paint);
+            final int row = bitmap.getRowBytes(); // may be wider than the box
+            final ByteBuffer px = ByteBuffer.allocate(row * h);
+            bitmap.copyPixelsToBuffer(px);
+            for (int y = 0; y < h; ++y)
+                out.put(px.array(), y * row, w);
+            bitmap.recycle();
+        }
+        return out.array();
     }
 
     // ---- the control panel (ControlPanelView) ---------------------------------

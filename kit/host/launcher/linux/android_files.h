@@ -13,6 +13,7 @@
 // into the launcher's Games folder, as an install would put it.
 #pragma once
 #include "installer.h"
+#include "text.h"
 
 #include <functional>
 #include <string>
@@ -54,5 +55,13 @@ int import_saves(const std::string &zip_path, std::string *kept, std::string *er
 // the system's share sheet, zipped (RecompActivity.shareLogs). On the main
 // thread.
 void share_logs();
+
+// What covers the window's edges (the camera's cutout, system bars that show),
+// in pixels: left, top, right, bottom. False before the window is up.
+bool system_insets(int out[4]);
+
+// A character drawn by Android's own text (RecompActivity.launcherGlyph):
+// text.h's set_system_glyphs.
+bool system_glyph(uint32_t cp, float size, bool bold, SystemGlyph *out);
 
 } // namespace launcher::native::android

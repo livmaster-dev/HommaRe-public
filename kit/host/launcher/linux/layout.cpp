@@ -12,11 +12,16 @@ bool square_window(float width, float height) {
     return aspect >= 0.85f && aspect <= 1.2f && std::min(width, height) >= 480;
 }
 
+bool phone_window(float width, float height) {
+    return width >= 560 && height >= 300 && height < 560 && width / height > 1.2f;
+}
+
 Look choose_look(float width, float height, bool have_skin) {
     Look l;
-    if (square_window(width, height)) {
+    l.square = square_window(width, height);
+    l.phone = phone_window(width, height);
+    if (l.panels()) {
         // Either look, at the window's own points: nothing scaled down.
-        l.square = true;
         l.skinned = have_skin;
         l.width = width;
         l.height = height;
@@ -53,6 +58,31 @@ Box square_dialog(float width, float height, float natural, Insets safe) {
     b.x = c.x + (c.w - b.w) / 2;
     b.y = c.y + (c.h - b.h) / 2;
     return b;
+}
+
+Box phone_content(float width, float height, Insets safe) {
+    using namespace phone;
+    Box b{kSide + safe.l, kTop + safe.t, std::max(0.0f, width - 2 * kSide - safe.l - safe.r),
+          std::max(0.0f, height - kTop - kBottom - safe.t - safe.b)};
+    if (b.w > kMaxWidth) {
+        b.x += (b.w - kMaxWidth) / 2;
+        b.w = kMaxWidth;
+    }
+    return b;
+}
+
+Box phone_dialog(float width, float height, float natural, Insets safe) {
+    const Box c = phone_content(width, height, safe);
+    Box b;
+    b.w = std::min(phone::kDialog, c.w);
+    b.h = std::min(natural, c.h);
+    b.x = c.x + (c.w - b.w) / 2;
+    b.y = c.y + (c.h - b.h) / 2;
+    return b;
+}
+
+float phone_list_width(float width) {
+    return std::clamp(width * phone::kList, phone::kListMin, phone::kListMax);
 }
 
 float square_card_width(float width, int count) {

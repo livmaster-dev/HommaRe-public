@@ -9,6 +9,9 @@
 #include "../../../third_party/miniz/miniz.h"
 #include "../launcher_sdl.h"
 #include "../native_launcher.h"
+#ifdef __ANDROID__
+#include "android_files.h"
+#endif
 #include "l10n.h"
 #include "model.h"
 #include "text.h"
@@ -127,11 +130,18 @@ struct Session {
         static const bool layers_off = env("RECOMP_LAUNCHER_LAYERS") == "0";
         view->layering_ = presenter.device != nullptr && !layers_off;
         // What the system keeps clear (a camera's cutout), in the launcher's points.
+#ifdef __ANDROID__
+        if (int in[4]; android::system_insets(in)) {
+            const float k = 1 / density(); // from pixels
+            view->safe_ = {float(in[0]) * k, float(in[1]) * k, float(in[2]) * k, float(in[3]) * k};
+        }
+#else
         if (SDL_Rect safe{}; SDL_GetWindowSafeArea(window, &safe) && safe.w > 0 && safe.h > 0) {
             const float k = coords() / density();
             view->safe_ = {float(safe.x) * k, float(safe.y) * k, float(w - safe.x - safe.w) * k,
                            float(h - safe.y - safe.h) * k};
         }
+#endif
         view->draw(canvas, density());
         const double t1 = frame_log ? seconds() : 0;
         const View::Layers &l = view->layers_;
@@ -430,6 +440,9 @@ extern "C" int recomp_native_launcher_begin(void *native_window, const char *con
     s->window = static_cast<SDL_Window *>(native_window);
     // Fonts in the app's resources/fonts first, as the Mac's Resources/Fonts.
     set_font_dir(host_resource("fonts"));
+#ifdef __ANDROID__
+    set_system_glyphs(android::system_glyph);
+#endif
     const std::string config_dir = parent_dir(config_path);
     const std::string state =
         host_layout().profile_dir.empty() ? "" : host_layout().profile_dir + "/launcher.json";
