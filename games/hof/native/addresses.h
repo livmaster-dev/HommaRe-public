@@ -706,3 +706,13 @@
 #define SW_HERO_SKILLS 0x90
 #define SW_SKILL_COUNT 172
 
+/* The battle's reachable cells (native/battle_area.c). */
+#define HOMM5_AREA_FN_PASS fn_007f9870
+#define HOMM5_AREA_FN_OCCUPANCY fn_00bc5520
+#define HOMM5_AREA_OCCUPANCY_ARGS 3
+#define HOMM5_AREA_FN_SETUP fn_00bf8030
+#define HOMM5_AREA_SETUP_ARGS 1
+#define HOMM5_AREA_FN_FLOOD fn_00bf9ce0
+#define HOMM5_AREA_FN_DONE fn_00bf8470
+#define HOMM5_AREA_DONE 0x00bf8470
+#define HOMM5_AREA_ALLOC 0x0060de10

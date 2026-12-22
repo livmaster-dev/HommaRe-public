@@ -229,3 +229,18 @@ void homm5_card_window(X86 *c);
 #define FN_007e9e60 homm5_card_window
 void homm5_card_window_combat(X86 *c);
 #define FN_007ea6e0 homm5_card_window_combat
+
+/* 007f9870 (marks the cells a unit can reach) with 00bc5520 (what stands
+ * where), 00bf8030 and 00bf9ce0 (its path grid) and 00bf8470 (frees
+ * it); the base game's 0080c780: native/battle_area.c does the work of a pass once,
+ * not once a cell. */
+void homm5_area_pass(X86 *c);
+#define FN_007f9870 homm5_area_pass
+void homm5_area_occupancy(X86 *c);
+#define FN_00bc5520 homm5_area_occupancy
+void homm5_area_setup(X86 *c);
+#define FN_00bf8030 homm5_area_setup
+void homm5_area_flood(X86 *c);
+#define FN_00bf9ce0 homm5_area_flood
+void homm5_area_done(X86 *c);
+#define FN_00bf8470 homm5_area_done

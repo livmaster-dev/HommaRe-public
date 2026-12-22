@@ -3176,6 +3176,7 @@ void report(FILE *out, bool abnormal) {
 [[maybe_unused]] static const char *const kLauncherKeys[] = {
     "host.display/frame_limit",    "host.display/energy_saver", "host.display/idle_frames",
     "host.display/render_quality", "host.touch/camera_buttons", "host.touch/hotkeys",
+    "host.display/shadows",
     "host.input/trackpad_camera",  "host.display/metal_hud",    "homm5.perf/gpu_skin",
     "host.touch/battle_cells",     "host.touch/native",         "host.ui/phone_interface",
     "host.audio/silent_mode",      "homm5.wide/ui_bounds",      "host.ui/native_menus"};

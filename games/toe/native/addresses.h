@@ -619,3 +619,13 @@ void fn_00557470(X86 *c);
 #define SW_HERO_SKILLS 0x90
 #define SW_SKILL_COUNT 221
 
+/* The battle's reachable cells (native/battle_area.c). */
+#define HOMM5_AREA_FN_PASS fn_0070e530
+#define HOMM5_AREA_FN_OCCUPANCY fn_00b883a0
+#define HOMM5_AREA_OCCUPANCY_ARGS 4
+#define HOMM5_AREA_FN_SETUP fn_00bce860
+#define HOMM5_AREA_SETUP_ARGS 2
+#define HOMM5_AREA_FN_FLOOD fn_00bd22f0
+#define HOMM5_AREA_FN_DONE fn_00bcecb0
+#define HOMM5_AREA_DONE 0x00bcecb0
+#define HOMM5_AREA_ALLOC 0x004dd500
