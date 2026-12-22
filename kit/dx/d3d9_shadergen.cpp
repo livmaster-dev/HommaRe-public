@@ -1329,11 +1329,12 @@ bool pixel_source(const d9sh::Program &p, const d9msl::PixelVariant &v, std::str
          "    vec4 odepth = vec4(gl_FragCoord.z);\n";
     s += g.body;
     s += p.major >= 2 ? "    vec4 col = oc[0];\n" : "    vec4 col = clamp(r[0], 0.0, 1.0);\n";
-    s += "    if (P.alpha_func != 8 &&\n"
-         "        !d9_cmp(P.alpha_func, floor(clamp(col.a, 0.0, 1.0) * 255.0 + 0.5), "
-         "floor(P.alpha_ref * 255.0 + 0.5)))\n"
-         "        discard;\n"
-         "    if (" +
+    if (!v.no_alpha_test)
+        s += "    if (P.alpha_func != 8 &&\n"
+             "        !d9_cmp(P.alpha_func, floor(clamp(col.a, 0.0, 1.0) * 255.0 + 0.5), "
+             "floor(P.alpha_ref * 255.0 + 0.5)))\n"
+             "        discard;\n";
+    s += "    if (" +
          std::string(p.major >= 3 ? "false && " : "") +
          "P.fog_mode != 0) {\n"
          "        float f;\n"

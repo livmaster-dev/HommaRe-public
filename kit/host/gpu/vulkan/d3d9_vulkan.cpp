@@ -1024,6 +1024,11 @@ class VkRenderer final : public D9Backend {
                     variant.cube_mask |= (uint16_t)(1u << s);
             variant.projected_mask = (uint16_t)d.projected_mask;
         }
+        const uint32_t *rs = d.render_state;
+        // D3DCMP_ALWAYS, or an alpha of at least none.
+        variant.no_alpha_test = (!rs[RS_ALPHATESTENABLE] || rs[RS_ALPHAFUNC] == 8 ||
+                                 (rs[RS_ALPHAFUNC] == 7 && !(rs[RS_ALPHAREF] & 0xff))) &&
+                                !recomp_ab::old(recomp_ab::OPAQUE);
         d9msl::VFetchLayout vfl;
         const d9msl::VFetchLayout *vf = d.vfetch ? vfetch_layout(d, vp, &vfl) : nullptr;
         if (d.vfetch && !vf && vfetch_unfit_++ == 0)
@@ -1036,7 +1041,6 @@ class VkRenderer final : public D9Backend {
             return;
         }
         count_query();
-        const uint32_t *rs = d.render_state;
 
         // Vertex layout.
         uint64_t vkey =

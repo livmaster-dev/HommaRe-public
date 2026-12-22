@@ -51,9 +51,13 @@ struct PixelVariant {
     uint16_t projected_mask = 0; // stages with D3DTTFF_PROJECTED
     uint16_t depth_mask = 0;     // stages whose bound texture holds depth
     uint16_t alpha_mask = 0;     // stages stored as red that sample as alpha (WGSL only)
+    // The draw has no alpha test, and the shader no discard for one: a tile-based
+    // GPU then need not shade what a nearer surface covers (GLSL only).
+    bool no_alpha_test = false;
     uint64_t key() const {
-        return (uint64_t)alpha_mask << 48 | (uint64_t)depth_mask << 32 | (uint64_t)cube_mask << 16 |
-               projected_mask;
+        return ((uint64_t)alpha_mask << 48 | (uint64_t)depth_mask << 32 | (uint64_t)cube_mask << 16 |
+                projected_mask) ^
+               (no_alpha_test ? 0xd6e8feb86659fd93ull : 0);
     }
 };
 
