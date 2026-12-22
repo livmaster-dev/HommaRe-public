@@ -216,19 +216,37 @@ unsigned g_sink_channels = 2; // API mutex; expand on the first discrete source
 HostAudioMusicRender g_music = nullptr;
 void *g_music_context = nullptr;
 
-float lanczos3(float x) {
-    if (x == 0.0f)
-        return 1.0f;
-    if (x <= -3.0f || x >= 3.0f)
-        return 0.0f;
-    const float px = float(M_PI) * x;
-    return 3.0f * sinf(px) * sinf(px / 3.0f) / (px * px);
+// The kernel's six weights for a position `f` between two samples: at f - k,
+// k from -2 to 3. sin(pi (f - k)) is one sine up to its sign, and
+// sin(pi (f - k) / 3) one sine and cosine turned by k sixths of a circle, so
+// the six take three calls instead of twelve. Past the middle it is the
+// mirrored kernel, which keeps the near sample's small terms exact.
+inline void lanczos3_weights(float f, float w[6]) {
+    const bool mirrored = f > 0.5f;
+    if (mirrored)
+        f = 1.0f - f;
+    static const float turn_cos[6] = {-0.5f, 0.5f, 1.0f, 0.5f, -0.5f, -1.0f};
+    static const float turn_sin[6] = {-0.8660254037844386f, -0.8660254037844386f, 0.0f,
+                                      0.8660254037844386f, 0.8660254037844386f, 0.0f};
+    const float a = float(M_PI) * f, s = sinf(a), s3 = sinf(a / 3.0f), c3 = cosf(a / 3.0f);
+    for (int i = 0; i < 6; ++i) {
+        const float px = float(M_PI) * (f - float(i - 2));
+        w[mirrored ? 5 - i : i] =
+            px == 0.0f ? 1.0f : 3.0f * (i & 1 ? -s : s) * (s3 * turn_cos[i] - c3 * turn_sin[i]) / (px * px);
+    }
 }
 
 // One frame, resampled with the same kernel on every retained channel.
 inline void sample_at(const Segment &s, double pos, float *values) {
     const int n = int(s.frames()), i = int(pos);
     const float frac = float(pos - i);
+    if (frac == 0.0f) { // on a sample: the kernel is that sample
+        for (unsigned c = 0; c < s.channels; ++c)
+            values[c] += s.plane(c)[i < n ? i : n - 1];
+        return;
+    }
+    float w[6];
+    lanczos3_weights(frac, w);
     for (int k = -2; k <= 3; ++k) {
         int j = i + k;
         if (s.loop) {
@@ -239,9 +257,8 @@ inline void sample_at(const Segment &s, double pos, float *values) {
             j = 0;
         else if (j >= n)
             j = n - 1;
-        const float w = lanczos3(frac - float(k));
         for (unsigned c = 0; c < s.channels; ++c)
-            values[c] += s.plane(c)[j] * w;
+            values[c] += s.plane(c)[j] * w[k + 2];
     }
 }
 
