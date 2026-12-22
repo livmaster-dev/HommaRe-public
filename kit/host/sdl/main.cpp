@@ -3633,8 +3633,8 @@ static void apply_cfg_defaults(const std::string &exe) {
                 if (dw <= 0 || dh <= 0)
                     continue;
             }
-            int32_t w = 0, h = 0;
-            host_display_screen_mode(dw, dh, std::min(dw, dh), &w, &h);
+            int w = 0, h = 0;
+            host_landscape_screen_size(dw, dh, &w, &h);
             value = std::to_string(w) + "x" + std::to_string(h);
             fprintf(stderr, "[host] %s %s = %s (screen %dx%d)\n", rec.substr(0, t1).c_str(),
                     key.c_str(), value.c_str(), dw, dh);

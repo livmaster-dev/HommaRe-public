@@ -10532,6 +10532,14 @@ static void test_landscape_screen_size() {
     host_landscape_screen_size(1536, 2048, &w, &h);
     CHECK_EQ(w, 2048);
     CHECK_EQ(h, 1536);
+    // The mode offered at 1200 rows keeps the same rule.
+    int32_t mw = 0, mh = 0;
+    host_display_screen_mode(2076, 2152, 1200, &mw, &mh);
+    CHECK_EQ(mw, 1156);
+    CHECK_EQ(mh, 1200);
+    host_display_screen_mode(390, 844, 1200, &mw, &mh);
+    CHECK_EQ(mw, 844);
+    CHECK_EQ(mh, 390);
 }
 
 static void test_display_settings_bridge() {
