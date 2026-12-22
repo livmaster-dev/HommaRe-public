@@ -128,9 +128,13 @@ enum {
 
 // An instrumented build's profile (RECOMP_PGO=generate): named and written
 // here, defined below outside the file's own namespace (pause_save in
-// platform_ui_desktop.cpp writes it too).
+// platform_ui_desktop.cpp writes it too). Not on Apple, whose linker takes no
+// weak reference to what no library has.
+#ifndef __APPLE__
+#define HOST_PGO_RUNTIME 1
 extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
 extern "C" void __llvm_profile_set_filename(const char *) __attribute__((weak));
+#endif
 void host_pgo_name(const std::string &data_root);
 void host_pgo_write();
 
@@ -3079,6 +3083,7 @@ void follow_screen() {
 // the app goes to the background (platform_ui_desktop.cpp pause_save) and
 // every 30 seconds. Nothing in a plain build: the runtime is not there.
 static void pgo_tick() {
+#ifdef HOST_PGO_RUNTIME
     if (!__llvm_profile_write_file)
         return;
     static uint64_t next = 0;
@@ -3089,6 +3094,7 @@ static void pgo_tick() {
         next = now + 30000000000ull;
         host_pgo_write();
     }
+#endif
 }
 
 void pump() {
@@ -4370,7 +4376,8 @@ extern "C" int host_display_screen_size(int *w, int *h) {
     return 1;
 }
 
-void host_pgo_name(const std::string &data_root) {
+void host_pgo_name([[maybe_unused]] const std::string &data_root) {
+#ifdef HOST_PGO_RUNTIME
     if (!__llvm_profile_set_filename)
         return;
     static std::string name;
@@ -4379,14 +4386,17 @@ void host_pgo_name(const std::string &data_root) {
     name = dir + "/base-%p.profraw";
     __llvm_profile_set_filename(name.c_str());
     fprintf(stderr, "[pgo] profile to %s\n", name.c_str());
+#endif
 }
 void host_pgo_write() {
+#ifdef HOST_PGO_RUNTIME
     if (!__llvm_profile_write_file)
         return;
     const int r = __llvm_profile_write_file();
     static int told;
     if (told++ < 3)
         fprintf(stderr, "[pgo] profile written (%d)\n", r);
+#endif
 }
 
 #ifdef __ANDROID__
