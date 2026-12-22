@@ -4,6 +4,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
+#include "../../host/gpu/dxt_astc.h"
 #include "../dx.h"
 #include "../d3d9_ffp.h"
 #include "../d3d9_glsl.h"
@@ -991,6 +992,25 @@ static void test_ps1_texture_matrix() {
     }
 }
 
+// DXT blocks as ASTC (dxt_astc.h): the bytes that Apple's GPU decodes to the DXT colours, within 1.
+static void test_dxt_astc() {
+    const uint8_t four[8] = {0x34, 0xe2, 0x1f, 0x08, 0x1b, 0x2d, 0xb4, 0xe4};
+    const uint8_t three[8] = {0x1f, 0x08, 0x34, 0xe2, 0x18, 0x24, 0x91, 0x46};
+    const uint8_t alpha[16] = {0xff, 0xff, 0x8f, 0xfc, 0x04, 0xf8, 0x00, 0x30, // DXT3's, from none to full
+                               0x34, 0xe2, 0x1f, 0x08, 0x1b, 0x2d, 0xb4, 0xe4};
+    const uint8_t want[3][16] = {
+        {0x42, 0x00, 0x11, 0xce, 0x01, 0x8a, 0xfe, 0x4b, 0x01, 0x00, 0x00, 0x00, 0xc6, 0xc9, 0x27, 0x93},
+        {0x51, 0x00, 0x11, 0xce, 0x01, 0x8a, 0xfe, 0x4b, 0x01, 0x00, 0x00, 0x00, 0x40, 0x6a, 0x62, 0xc8},
+        {0x42, 0x84, 0xa1, 0x09, 0x60, 0x61, 0x05, 0xc2, 0x4a, 0xc0, 0x97, 0xe0, 0x5f, 0x39, 0x3f, 0xb7}};
+    uint8_t got[16];
+    dxt_astc::transcode(four, 8, 1, 1, 1, got);
+    CHECK(memcmp(got, want[0], 16) == 0);
+    dxt_astc::transcode(three, 8, 1, 1, 1, got);
+    CHECK(memcmp(got, want[1], 16) == 0);
+    dxt_astc::transcode(alpha, 16, 1, 1, 3, got);
+    CHECK(memcmp(got, want[2], 16) == 0);
+}
+
 static uint32_t target_pixel(uint32_t surface, uint32_t x, uint32_t y) {
     D9SurfaceInfo info;
     uint32_t v = 0;
@@ -1330,6 +1350,7 @@ int main(int argc, char **argv) {
     test_state_getters_and_readback(dev);
     test_ffp_programs();
     test_ps1_texture_matrix();
+    test_dxt_astc();
     test_ffp_device(dev);
     const uint32_t bound = make_volume(dev);
     const uint32_t bound_id = com_this(bound)->id;

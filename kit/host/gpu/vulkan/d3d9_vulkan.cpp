@@ -22,6 +22,7 @@
 #include "../../present.h"
 #include "../d3d9_backend.h"
 #include "../d3d9_common.h"
+#include "../dxt_astc.h"
 
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
@@ -464,6 +465,7 @@ struct VkFmt {
     Conv conv = Conv::Unsupported;
     uint32_t bytes = 4;
     bool block = false;
+    bool astc = false; // a DXT format the GPU does not have, kept as ASTC blocks (dxt_astc.h)
     bool alpha_only = false; // stored in red, sampled as alpha
     bool depth = false;
     bool bgra8() const {
@@ -606,6 +608,11 @@ class VkRenderer final : public D9Backend {
         // needs it hands its work back to the CPU.
         if (const char *v = recomp_env("VULKAN_BC"); v && v[0] == '0')
             bc_ = false;
+        // RECOMP_VULKAN_ASTC=0: decoded to BGRA8 instead.
+        astc_ = !bc_ && f.textureCompressionASTC_LDR &&
+                supports(VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, false);
+        if (const char *v = recomp_env("VULKAN_ASTC"); v && v[0] == '0')
+            astc_ = false;
         if (const char *v = recomp_env("VULKAN_VFETCH"); v && v[0] == '0')
             vfetch_ = false;
         if (vfetch_ && driver_crashed_on_vfetch()) {
@@ -618,7 +625,7 @@ class VkRenderer final : public D9Backend {
         fprintf(stderr,
                 "d3d9 vulkan: %s; BC textures %s; vertex fetch %s (%u storage buffers a vertex shader, "
                 "vertex stores %s)\n",
-                props_.deviceName, bc_ ? "sampled" : "decoded to BGRA8 on upload", vfetch_ ? "on" : "off",
+                props_.deviceName, bc_ ? "sampled" : astc_ ? "kept as ASTC" : "decoded to BGRA8 on upload", vfetch_ ? "on" : "off",
                 props_.limits.maxPerStageDescriptorStorageBuffers, vertex_stores_ ? "yes" : "no");
         uniform_align_ = std::max<uint64_t>(props_.limits.minUniformBufferOffsetAlignment, 16);
         ok_ = init_layout();
@@ -677,6 +684,12 @@ class VkRenderer final : public D9Backend {
             return;
         }
         t.info = vk_format_for(d.format);
+        // With mipmaps it is a surface of the 3D world; a picture of the interface stays as it is.
+        if (astc_ && !bc_ && is_dxt(d.format) && d.levels != 1 && !(d.usage & HOST_D9_USAGE_RENDERTARGET)) {
+            t.info.format = VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+            t.info.block = t.info.astc = true;
+            t.info.bytes = 16;
+        }
         if (t.info.conv == Conv::Unsupported) {
             fprintf(stderr, "d3d9 vulkan: texture format %08x is drawn as BGRA8\n", d.format);
             t.info.conv = Conv::Direct;
@@ -813,6 +826,14 @@ class VkRenderer final : public D9Backend {
         if (t.info.block) {
             const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
             packed.resize((size_t)bw * bh * bpp);
+            if (t.info.astc) {
+                const uint32_t f = t.desc.format;
+                dxt_astc::transcode(bytes, pitch, bw, bh, f == FMT_DXT1 ? 1 : f == FMT_DXT2 || f == FMT_DXT3 ? 3 : 5,
+                                    packed.data());
+                copy_to_image(t, face, level, packed.data(), packed.size(), w, h);
+                t.used = serial_ + 1;
+                return;
+            }
             for (uint32_t y = 0; y < bh; ++y)
                 memcpy(&packed[(size_t)y * bw * bpp], bytes + (size_t)y * pitch, (size_t)bw * bpp);
             copy_to_image(t, face, level, packed.data(), packed.size(), w, h);
@@ -3790,7 +3811,7 @@ class VkRenderer final : public D9Backend {
     uint64_t stamp_end_ = 0, stamp_told_ = 0; // count_gpu_time
     double stamp_ms_ = 0;
     bool ok_ = false;
-    bool bc_ = false, wireframe_ = false, precise_ = false, independent_blend_ = false,
+    bool bc_ = false, astc_ = false, wireframe_ = false, precise_ = false, independent_blend_ = false,
          anisotropy_ = false;
     bool bgra_vertex_ = false;
     bool vfetch_ = false, vertex_stores_ = false;

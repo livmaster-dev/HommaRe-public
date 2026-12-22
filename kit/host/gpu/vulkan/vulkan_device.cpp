@@ -202,6 +202,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::create() {
     f2.features.largePoints = base.largePoints;
     // What the Direct3D 9 renderer uses when the device has it.
     f2.features.textureCompressionBC = base.textureCompressionBC;
+    f2.features.textureCompressionASTC_LDR = base.textureCompressionASTC_LDR;
     f2.features.independentBlend = base.independentBlend;
     f2.features.fillModeNonSolid = base.fillModeNonSolid;
     f2.features.occlusionQueryPrecise = base.occlusionQueryPrecise;
