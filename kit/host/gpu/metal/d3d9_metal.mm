@@ -811,6 +811,8 @@ class ShaderWarm {
                     if (pso)
                         archive_add(pd);
                 }
+                if (pso && archive_loaded_)
+                    archived_.push_back(pd);
                 if (!pso) {
                     ++skipped;
                     continue;
@@ -831,7 +833,11 @@ class ShaderWarm {
                 "binary archive %u hits, %u added)\n",
                 made, (os_monotonic_ns() - t0) / 1e6, skipped, mismatched, taken_over, pipe_order_.size(),
                 stop_.load() ? ", stopped early" : "", archive_hits_, archive_added_);
-        archive_save();
+        // A renewed archive holds this warm-up's pipelines only: not written when it would lose more
+        // (those the draw path took first, or not reached) than it gains.
+        if (!archive_loaded_ || (!stop_.load() && archive_added_ > taken_over))
+            archive_save();
+        archived_.clear();
         // The archive is written: the work folders Metal made for it meanwhile are left over (it
         // never removes them; each write used to leave one more).
         uint32_t folders = 0;
@@ -903,6 +909,7 @@ class ShaderWarm {
             if (access(archive_path_.c_str(), R_OK) == 0) {
                 d.url = url;
                 archive_ = [dev_ newBinaryArchiveWithDescriptor:d error:&error];
+                archive_loaded_ = archive_ != nil;
                 if (!archive_) {
                     fprintf(stderr, "d3d9 metal: pipeline archive not usable (%s); starting it again\n",
                             error.localizedDescription.UTF8String);
@@ -958,9 +965,28 @@ class ShaderWarm {
         if (n)
             fprintf(stderr, "d3d9 metal: pipeline archive: removed %u work folders Metal left behind\n", n);
     }
+    // An archive read from a file cannot be written again once pipelines are added to it (macOS 27:
+    // "expecting 'fragment' stage in pipeline no. ..."), so the first run's file stayed as it was and
+    // the later pipelines were compiled at every start (issue #72). A new one takes them all, those
+    // the old one had too: Metal still has them compiled, so it is a matter of milliseconds.
+    void archive_renew() {
+        if (@available(macOS 11.0, iOS 14.0, *)) {
+            NSError *error = nil;
+            id<MTLBinaryArchive> fresh = [dev_ newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new]
+                                                                        error:&error];
+            for (MTLRenderPipelineDescriptor *pd : archived_)
+                @autoreleasepool {
+                    if (!fresh || ![fresh addRenderPipelineFunctionsWithDescriptor:pd error:&error])
+                        return;   // the old file stays
+                }
+            archive_ = fresh;
+        }
+    }
     void archive_save() {
         if (!archive_ || !archive_added_)
             return;
+        if (archive_loaded_)
+            archive_renew();
         if (@available(macOS 11.0, iOS 14.0, *)) {
             const std::string tmp = archive_path_ + ".tmp";
             NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp.c_str()]];
@@ -978,6 +1004,8 @@ class ShaderWarm {
     id<MTLBinaryArchive> archive_ = nil;
     std::string archive_path_;
     uint32_t archive_hits_ = 0, archive_added_ = 0;
+    bool archive_loaded_ = false;                             // read from the file, not begun empty
+    std::vector<MTLRenderPipelineDescriptor *> archived_;     // then: every pipeline of this warm-up
     std::vector<std::pair<std::string, std::string>> order_;   // key, directory (worker only)
     ShaderWarmQueue<id<MTLLibrary>> queue_;
     std::set<std::string> profile_keys_;   // keys listed in the profile's order.txt (writable copies)
