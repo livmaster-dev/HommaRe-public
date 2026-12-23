@@ -14,6 +14,9 @@
 - A colour target made again because the window's size changed the render
   scale takes its picture along: one the game redraws rarely, like Heroes V's
   map of the shadows of what stands still, no longer comes back empty.
+- The pipeline archive is written anew when a warm-up meets pipelines it has
+  not: Metal cannot write one that was read from a file and then added to, so
+  the file stayed as the first run left it (issue #72).
 - An unchanged frame is presented again only when something over it changed
   (issue #62), and on Vulkan once a refresh at most.
 

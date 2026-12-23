@@ -20,6 +20,9 @@ What changed for players in each release of HommaRe. The builds are in
 - **With a frame limit the picture is not sent to the screen again when nothing in it
   changed:** at 60 on a 144 Hz screen the same frame went out twice, which cost the
   graphics chip work and made Metal's own counter show 105 frames (issue #62).
+- **Mac, iPhone and iPad: the compiled shaders kept on disk are brought up to date.** The
+  file stayed as the first run had left it, so shaders met later were compiled again at
+  every start (issue #72).
 - **The native menus' panels** have an even slate behind their text, where the game's
   gray picture was stretched into streaks.
 - **iPhone and iPad:** the log goes straight to its file, so a report after a crash has
