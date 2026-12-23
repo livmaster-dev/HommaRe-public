@@ -7,9 +7,9 @@ What changed for players in each release of HommaRe. The builds are in
 ## Unreleased
 
 - **Faster on Mac, iPhone and iPad.** On a Mac, measured against 0.1-playable-457 with
-  the same map, town and battle: a battle asks 19 % less of the processor for a frame
-  (85 → 101 frames a second), one full of spell effects 37-44 % less (46-54 → 79-84),
-  the map 7-11 % less. The picture is the same: the game's own code was made cheaper to
+  the same map, town and battle: a battle asks 20 % less of the processor for a frame
+  (83 → 100 frames a second), one full of spell effects 36-46 % less (44-53 → 76-85),
+  the map 8-11 % less. The picture is the same: the game's own code was made cheaper to
   run, and swords, shields, armour and other parts that move as one piece are placed by
   the graphics chip.
 - **Softer shadows on a Mac, if you like:** *Settings → Shadows* in the launcher has
