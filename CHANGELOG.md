@@ -4,7 +4,7 @@ What changed for players in each release of HommaRe. The builds are in
 [Releases](../../releases); the recompilation kit underneath keeps its own notes in
 [kit/CHANGELOG.md](kit/CHANGELOG.md).
 
-## Unreleased
+## 0.1-playable-583 (2026-12-27)
 
 - **Faster on Mac, iPhone and iPad.** On a Mac, measured against 0.1-playable-457 with
   the same map, town and battle: a battle asks 20 % less of the processor for a frame
@@ -31,7 +31,8 @@ What changed for players in each release of HommaRe. The builds are in
   [DigitalCyberSoft](https://github.com/DigitalCyberSoft) and us: the launcher with the
   installation from GOG.com or from GOG's installers, the phone interface, the touch
   layer, the native menus and the command buttons, on phones, tablets, foldables and
-  Chromebooks. See the README for how to build it.
+  Chromebooks. The APK for 64-bit ARM is in the release
+  ([how to install it](README.md#android)).
 
 ## 0.1-playable-457 (2026-11-12)
 

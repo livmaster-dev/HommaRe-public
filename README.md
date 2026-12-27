@@ -7,7 +7,8 @@
 <p align="center">
 An unofficial static recompilation of <b>Heroes of Might and Magic V</b> (2006), with
 <b>Hammers of Fate</b> and <b>Tribes of the East</b>: a native port, not an emulator.<br>
-Play your own GOG copy on Apple silicon Macs, iPad and iPhone.
+Play your own GOG copy on Apple silicon Macs, iPad and iPhone, and, as an experiment, on
+Android.
 </p>
 
 <p align="center">
@@ -41,7 +42,7 @@ Play your own GOG copy on Apple silicon Macs, iPad and iPhone.
 HommaRe is a static recompilation of the Windows version of Heroes of Might and
 Magic V: the game's own x86 code, translated ahead of time into C and compiled into an
 arm64 app. There is no Wine, no CrossOver, no Rosetta and no emulator at run time: the
-game runs as an ordinary Mac, iPad or iPhone app.
+game runs as an ordinary Mac, iPad, iPhone or Android app.
 
 All three games are in one app: the original game (1.60), **Hammers of Fate** (2.1) and
 **Tribes of the East** (3.1). You install them from your own GOG copy, pick one in the
@@ -51,16 +52,18 @@ battery when nothing moves.
 
 ## What's new
 
-**0.1-playable-457** (November 2026) · [all changes](CHANGELOG.md)
+**0.1-playable-583** (December 2026) · [all changes](CHANGELOG.md)
 
-- **Opened foldable iPhone:** the launcher's settings no longer run over the edges of
-  their page; they scroll inside it.
-- **Czech, Italian and Spanish:** GOG's releases in these languages install and play,
-  with the menus, the skill wheel and the command panel in the game's language.
-- **Names in your language's letters:** profiles and saves in the German, French, Polish,
-  Czech, Italian and Spanish releases can be called "Hráč" or "Łukasz".
-- Before that, in 0.1-playable-451: [saves on all your devices](#saves-on-all-your-devices-icloud-drive)
-  through iCloud Drive and a skill wheel in all three games.
+- **Android, experimental:** [an APK](#android) for phones, tablets, foldables and ARM
+  Chromebooks, with the three games, the installation from GOG and the phone interface.
+- **Faster battles:** on a Mac a battle asks 20 % less of the processor for a frame, one
+  full of spell effects 36-46 % less. The picture is the same.
+- **Softer shadows on a Mac,** if you like: *Settings → Shadows*.
+- **Arena** in the original game gives its +2 to Attack or Defence.
+- **Compiled shaders are kept up to date** on Mac, iPhone and iPad, so later starts don't
+  compile the same ones again.
+- Before that, in 0.1-playable-454: GOG's Czech, Italian and Spanish releases, and names
+  in your language's letters.
 
 ## Highlights
 
@@ -127,13 +130,14 @@ This is an early, active project. What works today:
 | Mac (Apple silicon) | Playable: campaigns, scenarios, hot-seat, battles, towns, saves | Playable: maps, battles, towns; less tested | Playable: maps, battles, towns; less tested |
 | iPad | Playable with touch | Playable with touch; less tested | Playable with touch; less tested |
 | iPhone | Playable with the phone interface | Phone interface, tried on an iPhone 15 Pro Max | Phone interface, tried on an iPhone 15 Pro Max |
+| Android (experimental) | Menus, maps, battles and towns, with the phone interface | The same; less tested | The same; less tested |
 | Ultrawide (21:9) | Hor+ view, HUD at the edges, interface bounds, wide dialogues | The same | The same |
 | Mac trackpad | Map; battle zoom and pan | Map; battle zoom and pan | Map; battle zoom and pan |
 
 Tested on a MacBook Pro (M1 Max, macOS 27) with a 3440x1440 ultrawide, an iPad Pro 13"
-(M5) and an iPhone 15 Pro Max (iOS 27), mostly with the **Russian GOG releases** of the
-game. The English GOG installers are recognised and installed too; other languages
-haven't been tested yet: reports welcome.
+(M5), an iPhone 15 Pro Max (iOS 27) and one foldable Android phone, mostly with the
+**Russian GOG releases** of the game. The English GOG installers are recognised and
+installed too; other languages haven't been tested yet: reports welcome.
 
 ## Download
 
@@ -143,7 +147,8 @@ haven't been tested yet: reports welcome.
 > your GOG.com library or installs it from your own GOG installers. macOS can't verify its developer, so it asks once on the first start (see
 > [Quick start](#quick-start)). **iPad and iPhone:** an unsigned IPA is in the same
 > release (`HommaRe-<version>-iOS.ipa`); sideload it with Sideloadly, AltStore or
-> SideStore, or build the app yourself on a Mac.
+> SideStore, or build the app yourself on a Mac. **Android (experimental):** the APK is
+> there too (`HommaRe-<version>-android-arm64.apk`); see [how to install it](#android).
 
 | Platform | How to get it |
 |---|---|
@@ -151,7 +156,7 @@ haven't been tested yet: reports welcome.
 | iPad and iPhone | [Sideload the IPA](../../releases/latest) with Sideloadly, AltStore or SideStore, or build it yourself on a Mac with Xcode. |
 | Linux (x86-64) | [Build it yourself](#building-from-source); it draws with Vulkan. |
 | Linux (64-bit ARM) | [Build it yourself](#building-from-source), on the ARM computer or cross-compiled on an x86-64 PC; Vulkan. For ARM Chromebooks, Snapdragon X laptops, Asahi Linux, Raspberry Pi 5. Builds; not yet tried on the hardware. |
-| Android, Chromebook (experimental) | Build the APK yourself with `tools/build_app.py --target android` (the Android SDK, NDK r29 and a JDK 17+ in `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME`); install `app-x86_64-debug.apk` (Intel Chromebooks) or `app-arm64-v8a-debug.apk` with `adb install`. It draws with Vulkan. |
+| Android, Chromebook (experimental) | [Install the APK](../../releases/latest) on a phone, a tablet or a Chromebook with a 64-bit ARM processor. For an Intel Chromebook, or if you prefer, build it yourself with `tools/build_app.py --target android` (the Android SDK, NDK r29 and a JDK 17+ in `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME`); install `app-x86_64-debug.apk` (Intel Chromebooks) or `app-arm64-v8a-debug.apk` with `adb install`. It draws with Vulkan. |
 | Windows | Not planned for now: the original game already runs on Windows. |
 
 ### System requirements
@@ -163,6 +168,9 @@ haven't been tested yet: reports welcome.
 - **Mac:** Apple silicon, macOS 14 Sonoma or later. There is no Intel Mac build.
 - **iPad and iPhone:** an M-series iPad or a recent iPhone (tested on iPhone 15 Pro Max).
   The app asks iOS for more memory than most apps. The game plays in landscape.
+- **Android (experimental):** Android 10 or later, a 64-bit ARM processor and Vulkan 1.1.
+  Tried on few devices so far: reports are welcome, with the phone's model and the log
+  (*Send…* in the launcher's *Settings*).
 
 ## Quick start
 
@@ -209,6 +217,20 @@ with your Apple ID; turn on Developer Mode on the device), or
 > In *Single Player*, the Campaign, Scenarios and Hall of Fame items stay grey until a
 > profile is chosen: open *Change Profile*, pick yours in the list and press *Select*. This
 > is the original game's behaviour, not a bug of the port.
+
+### Android
+
+1. **Install the app:** download `HommaRe-<version>-android-arm64.apk` from
+   [Releases](../../releases/latest) on the device and open it. Android asks once to allow
+   the browser or the file manager to install apps. The APK isn't on Google Play, so Play
+   Protect may ask too.
+2. **Open HommaRe**, press *Install from GOG…* and sign in to GOG, or press *Use installer
+   files…* and choose GOG's `.exe` and `.bin` files on the device.
+3. **Updating:** install the newer APK over the old one; your games and saves stay.
+   Uninstalling the app deletes them. *Export…* in the launcher's *Settings* puts your saves
+   in a `.zip` file first, and *Import…* takes them back.
+
+iCloud sync, MetalFX and the Metal HUD are for Apple's devices only.
 
 ### Saves on all your devices (iCloud Drive)
 
