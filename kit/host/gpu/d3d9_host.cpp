@@ -248,6 +248,15 @@ class RenderThread {
     explicit RenderThread(D9Backend *r) : r_(r) {
         const char *env = recomp_env("D3D9_THREAD");
         threaded_ = !(env && !strcmp(env, "0"));
+        // RECOMP_D3D9_SYNC_DRAIN=0/1: sync() runs the still-queued batches on the calling thread
+        // instead of waiting for the worker (on a phone the worker sits on slow cores while the game's
+        // thread, on the fastest one, waits for it at every Present).
+        const char *drain = recomp_env("D3D9_SYNC_DRAIN");
+#ifdef __APPLE__
+        caller_drains_ = drain && !strcmp(drain, "1");
+#else
+        caller_drains_ = !(drain && !strcmp(drain, "0"));
+#endif
 #ifdef __EMSCRIPTEN__
         threaded_ = true;
         pumped_ = true; // the browser's main loop drains the queue
@@ -281,7 +290,25 @@ class RenderThread {
             return sync_on_pump(std::forward<F>(f));
         hand_over();
         std::unique_lock<std::mutex> lock(m_);
-        idle_cv_.wait(lock, [this] { return queue_.empty() && !busy_; });
+        if (caller_drains_) {
+            // The worker finishes the batch it has; what is still queued runs here, in order.
+            caller_draining_ = true;
+            idle_cv_.wait(lock, [this] { return !busy_; });
+            while (!queue_.empty()) {
+                std::unique_ptr<Batch> b = std::move(queue_.front());
+                queue_.pop_front();
+                busy_ = true;
+                lock.unlock();
+                execute_pooled(*b);
+                b->clear();
+                lock.lock();
+                busy_ = false;
+                keep_spare(b);
+            }
+            caller_draining_ = false;
+        } else {
+            idle_cv_.wait(lock, [this] { return queue_.empty() && !busy_; });
+        }
         return autoreleased(f); // the worker waits on m_ for new work, so it cannot run now
     }
 
@@ -348,8 +375,7 @@ class RenderThread {
             b->clear();
             lock.lock();
             busy_ = false;
-            if (spare_.size() < 8)
-                spare_.push_back(std::move(b));
+            keep_spare(b);
         }
         idle_cv_.notify_all();
     }
@@ -359,15 +385,20 @@ class RenderThread {
         if (filling_->commands.empty())
             return;
         std::unique_ptr<Batch> next;
+        bool wake;
         {
             std::lock_guard<std::mutex> lock(m_);
+            // A wake-up is a system call: only for a worker that sleeps, once.
+            wake = waiting_;
+            waiting_ = false;
             queue_.push_back(std::move(filling_));
             if (!spare_.empty()) {
                 next = std::move(spare_.back());
                 spare_.pop_back();
             }
         }
-        work_cv_.notify_one();
+        if (wake)
+            work_cv_.notify_one();
         ++g_queue_stats.batches;
         if (!next)
             ++g_queue_stats.fresh;
@@ -398,7 +429,11 @@ class RenderThread {
 #endif
         std::unique_lock<std::mutex> lock(m_);
         for (;;) {
-            work_cv_.wait(lock, [this] { return !queue_.empty(); });
+            while (queue_.empty() || caller_draining_) {
+                waiting_ = true;
+                work_cv_.wait(lock);
+            }
+            waiting_ = false;
             std::unique_ptr<Batch> b = std::move(queue_.front());
             queue_.pop_front();
             busy_ = true;
@@ -407,9 +442,8 @@ class RenderThread {
             b->clear();
             lock.lock();
             busy_ = false;
-            if (spare_.size() < 8)
-                spare_.push_back(std::move(b));
-            if (queue_.empty())
+            keep_spare(b);
+            if (queue_.empty() || caller_draining_)
                 idle_cv_.notify_all();
         }
     }
@@ -522,6 +556,15 @@ class RenderThread {
     std::vector<std::unique_ptr<Batch>> spare_;
     std::unique_ptr<Batch> filling_ = std::make_unique<Batch>();
     bool busy_ = false;
+    // m_ held. Keeps a batch for reuse: a busy frame queues more than eight, and
+    // the ones over went back to the system, a megabyte mapped and unmapped each time.
+    void keep_spare(std::unique_ptr<Batch> &b) {
+        if (spare_.size() < 8 || (spare_.size() < 32 && b->bytes.capacity() <= (2u << 20)))
+            spare_.push_back(std::move(b));
+    }
+    bool waiting_ = false; // m_ held: the worker sleeps and nobody has woken it yet
+    bool caller_drains_ = false;  // sync(): the caller runs what is queued (set once at start)
+    bool caller_draining_ = false; // m_ held: a sync() caller is running the queue; the worker takes nothing
 };
 
 RenderThread *render_thread() {

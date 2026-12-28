@@ -9,6 +9,9 @@
 #include "../../../third_party/miniz/miniz.h"
 #include "../launcher_sdl.h"
 #include "../native_launcher.h"
+#ifdef __ANDROID__
+#include "android_files.h"
+#endif
 #include "l10n.h"
 #include "model.h"
 #include "text.h"
@@ -16,6 +19,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -48,11 +52,23 @@ struct Session {
     std::string exe, root, game, module, saved_title;
     uint32_t wake_event = 0;
     std::vector<std::string> dropped;
+    // The finger that is pressing (0: none), where it began and how far its
+    // scroll has gone, in pixels.
+    SDL_FingerID finger = 0;
+    float finger_start = 0, finger_y = 0;
+    bool scrolled = false;
 
     // Unattended runs (recomp_native_launcher_begin).
     std::string dump, dump_dir;
     bool autoplay = false, dumped = false, played = false, installed = false;
+    // Play was pressed; the frame saying the game starts has been shown.
+    bool starting = false, started_shown = false;
     double play_at = 0, cancel_at = 0, cancel_after = 0, dump_every = 5, next_dump = 0;
+    // Frames are drawn whether or not anything changed until then.
+    double redraw_until = 0, redraw_next = 0;
+    // Android: the foreground service is on, and when it was last told.
+    bool service_on = false;
+    double service_at = 0;
     int dumps = 0;
     std::string install;
 
@@ -61,10 +77,23 @@ struct Session {
         SDL_GetWindowSize(window, w, h);
         SDL_GetWindowSizeInPixels(window, pw, ph);
     }
-    float density() const {
+    // Pixels per unit of the window's own coordinates, which events come in.
+    float coords() const {
         int w, h, pw, ph;
         sizes(&w, &h, &pw, &ph);
         return w > 0 ? float(pw) / float(w) : 1;
+    }
+    // Pixels per point the launcher is drawn at. Android gives the window's
+    // size in pixels, one a point, so the display's density stands in for
+    // the points it has not got: without it a phone's launcher is laid out
+    // as on a monitor of that many points, its words a few pixels high.
+    float density() const {
+#ifdef __ANDROID__
+        const float scale = SDL_GetWindowDisplayScale(window);
+        return coords() * (scale >= 1 ? scale : 1);
+#else
+        return coords();
+#endif
     }
 
     void draw() {
@@ -90,10 +119,53 @@ struct Session {
             }
             presenting = true;
         }
+        // RECOMP_LAUNCHER_FRAME_LOG=1: what each frame costs, drawing and
+        // showing apart, to tell a slow canvas from a slow upload on a device.
+        static const bool frame_log = env("RECOMP_LAUNCHER_FRAME_LOG") == "1";
+        const double t0 = frame_log ? seconds() : 0;
         presenter.resize(pw, ph);
         canvas.resize(pw, ph, presenter.format == gpu::Format::BGRA8);
-        view->draw(canvas, w > 0 ? float(pw) / float(w) : 1);
-        presenter.show(canvas);
+        // A scrolled list as GPU layers (View::Layers) where a device
+        // composes them; RECOMP_LAUNCHER_LAYERS=0 draws it all on the CPU.
+        static const bool layers_off = env("RECOMP_LAUNCHER_LAYERS") == "0";
+        view->layering_ = presenter.device != nullptr && !layers_off;
+        // What the system keeps clear (a camera's cutout), in the launcher's points.
+#ifdef __ANDROID__
+        if (int in[4]; android::system_insets(in)) {
+            const float k = 1 / density(); // from pixels
+            view->safe_ = {float(in[0]) * k, float(in[1]) * k, float(in[2]) * k, float(in[3]) * k};
+        }
+#else
+        if (SDL_Rect safe{}; SDL_GetWindowSafeArea(window, &safe) && safe.w > 0 && safe.h > 0) {
+            const float k = coords() / density();
+            view->safe_ = {float(safe.x) * k, float(safe.y) * k, float(w - safe.x - safe.w) * k,
+                           float(h - safe.y - safe.h) * k};
+        }
+#endif
+        view->draw(canvas, density());
+        const double t1 = frame_log ? seconds() : 0;
+        const View::Layers &l = view->layers_;
+        LayerFrame f;
+        if (l.on) {
+            f.canvas_changed = l.base_changed;
+            f.rows = {l.rows.px.data(), l.rows.w, l.rows.h, l.rows.gen};
+            f.window = l.window;
+            f.offset = l.offset;
+            f.rule = {l.rule.px.data(), l.rule.w, l.rule.h, l.rule.gen};
+            f.rule_at = l.rule_at;
+            f.rule_shown = l.rule_shown;
+        }
+        if (!l.on || !presenter.show_layers(canvas, f)) {
+            presenter.canvas_held = false;
+            presenter.show(canvas);
+        }
+        if (frame_log) {
+            const double t2 = seconds();
+            static double last = 0;
+            fprintf(stderr, "[launcher] frame %dx%d draw %.1f ms show %.1f ms gap %.1f ms\n", pw, ph,
+                    (t1 - t0) * 1000, (t2 - t1) * 1000, last > 0 ? (t0 - last) * 1000 : 0.0);
+            last = t2;
+        }
         dirty = false;
     }
 
@@ -110,7 +182,10 @@ struct Session {
             sscanf(s.c_str(), "%dx%d", &w, &h);
         Canvas snap;
         snap.resize(int(float(w) * density), int(float(h) * density), false);
+        const bool layering = view->layering_;
+        view->layering_ = false;
         view->draw(snap, density);
+        view->layering_ = layering;
         size_t size = 0;
         void *png = tdefl_write_image_to_png_file_in_memory_ex(
             snap.pixels(), snap.width(), snap.height(), 4, &size, MZ_DEFAULT_LEVEL, 0);
@@ -157,7 +232,7 @@ struct Session {
     }
 
     void event(const SDL_Event &e) {
-        const float d = density();
+        const float d = coords();
         switch (e.type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -167,6 +242,15 @@ struct Session {
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         case SDL_EVENT_WINDOW_EXPOSED:
         case SDL_EVENT_WINDOW_SHOWN:
+            dirty = true;
+            break;
+        // Back from the background or from under the system's picker: the
+        // window has a new surface (Android drops it meanwhile), which the
+        // swapchain takes over at the first frame drawn once it is there;
+        // draw a while until then (a picker's return gave it back seconds
+        // later, and the launcher stayed black until touched).
+        case SDL_EVENT_DID_ENTER_FOREGROUND:
+            redraw_until = seconds() + 10;
             dirty = true;
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
@@ -186,8 +270,55 @@ struct Session {
         case SDL_EVENT_MOUSE_WHEEL:
             dirty |= view->wheel(-e.wheel.y);
             break;
+        // A finger is a pointer that presses where it lands and drags to
+        // scroll: the Android host turns SDL's own touch-to-mouse events off
+        // (host/sdl/platform_ui_desktop.cpp), so a tap reaches here as one.
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP: {
+            int pw = 0, ph = 0;
+            SDL_GetWindowSizeInPixels(window, &pw, &ph);
+            const float x = e.tfinger.x * float(pw), y = e.tfinger.y * float(ph);
+            if (e.type == SDL_EVENT_FINGER_DOWN) {
+                if (finger != 0)
+                    break;
+                finger = e.tfinger.fingerID;
+                finger_y = finger_start = y;
+                scrolled = false;
+                dirty |= view->pointer(x, y);
+                dirty |= view->press(x, y);
+            } else if (e.tfinger.fingerID != finger) {
+                break;
+            } else if (e.type == SDL_EVENT_FINGER_MOTION) {
+                // Past a few points of travel the finger scrolls the page
+                // and the press it began with no longer clicks.
+                const float step = 40.0f * density(); // a wheel line (View::wheel)
+                if (!scrolled && std::abs(y - finger_start) > step / 2) {
+                    scrolled = true;
+                    finger_y = y; // the page starts moving from here, not with a jump
+                    // Nothing is hovered or pressed while the page moves:
+                    // a row under the finger would change as it passed.
+                    dirty |= view->leave();
+                }
+                // The page follows the finger pixel for pixel: whole wheel
+                // lines made it jump a line (about 100 pixels) at a time.
+                if (scrolled && y != finger_y) {
+                    dirty |= view->wheel((finger_y - y) / step);
+                    finger_y = y;
+                }
+                if (!scrolled)
+                    dirty |= view->pointer(x, y);
+            } else {
+                finger = 0;
+                dirty |= view->release(scrolled ? -1e6f : x, scrolled ? -1e6f : y);
+                dirty |= view->leave();
+            }
+            break;
+        }
         case SDL_EVENT_KEY_DOWN:
-            dirty |= view->key(uint32_t(e.key.key), uint16_t(e.key.mod));
+            // Android's Back is the launcher's Escape.
+            dirty |= view->key(uint32_t(e.key.key == SDLK_AC_BACK ? SDLK_ESCAPE : e.key.key),
+                               uint16_t(e.key.mod));
             break;
         // Installers, their folders or a game folder dropped from a file manager.
         case SDL_EVENT_DROP_BEGIN:
@@ -213,9 +344,15 @@ struct Session {
     // One turn: the events that came (waiting a little for them), what the
     // work handed back, the hooks' timers, and a frame when anything changed.
     void frame() {
+        // Play was pressed and the frame saying so is up: the game's turn.
+        if (starting && started_shown) {
+            result = 1;
+            return;
+        }
         SDL_Event e;
         const bool busy = model->importing() || model->scanning() || play_at > 0 || cancel_at > 0 ||
-                          !dump_dir.empty();
+                          !dump_dir.empty() || redraw_until > 0 || !view->flash_.empty() ||
+                          starting;
         if (SDL_WaitEventTimeout(&e, busy ? 50 : 250)) {
             do {
                 event(e);
@@ -223,8 +360,32 @@ struct Session {
         }
         if (result)
             return;
-        dirty |= model->drain();
+        if (model->drain()) {
+            dirty = true;
+            view->changed(); // the model's news may change the screen under a dialog
+        }
         const double now = seconds();
+#ifdef __ANDROID__
+        // An install or a download keeps the app running with the screen
+        // off (RecompActivity's foreground service), its notification
+        // updated at most twice a second.
+        if (const auto &p = model->importing(); p || service_on) {
+            if (!p || !service_on || now - service_at >= 0.5) {
+                ::launcher::android_import_activity(bool(p), p ? p->bytes_done : 0,
+                                                    p ? p->bytes_total : 0, p ? p->current : "");
+                service_on = bool(p);
+                service_at = now;
+            }
+        }
+#endif
+        // Four times a second is enough to catch the surface; each frame is
+        // drawn on the CPU, and more of them only slowed what the finger does.
+        if (redraw_until > 0 && now >= redraw_next) {
+            dirty = true;
+            redraw_next = now + 0.25;
+            if (now >= redraw_until)
+                redraw_until = 0;
+        }
         if (play_at > 0 && now >= play_at) {
             play_at = 0;
             model->play();
@@ -239,8 +400,13 @@ struct Session {
             snprintf(name, sizeof name, "/launcher-%03d.png", ++dumps);
             snapshot(dump_dir + name);
         }
-        if (result == 0 && dirty)
+        // A pressed button's moment over: drawn as it is again.
+        if (view->flash_over(SDL_GetTicks()))
+            dirty = true;
+        if (result == 0 && dirty) {
             draw();
+            started_shown = starting;
+        }
     }
 };
 
@@ -274,6 +440,9 @@ extern "C" int recomp_native_launcher_begin(void *native_window, const char *con
     s->window = static_cast<SDL_Window *>(native_window);
     // Fonts in the app's resources/fonts first, as the Mac's Resources/Fonts.
     set_font_dir(host_resource("fonts"));
+#ifdef __ANDROID__
+    set_system_glyphs(android::system_glyph);
+#endif
     const std::string config_dir = parent_dir(config_path);
     const std::string state =
         host_layout().profile_dir.empty() ? "" : host_layout().profile_dir + "/launcher.json";
@@ -296,7 +465,11 @@ extern "C" int recomp_native_launcher_begin(void *native_window, const char *con
         session->root = e.root;
         session->game = e.spec.id;
         session->module = e.spec.module;
-        session->result = 1;
+        // The game takes a moment to come up: a frame that says it is
+        // starting is shown first, and the next turn hands over.
+        session->view->starting_ = e.spec.title.text();
+        session->starting = true;
+        session->dirty = true;
     };
     model.on_quit = [session] { session->result = -1; };
     model.on_scanned = [session] { session->scanned(); };

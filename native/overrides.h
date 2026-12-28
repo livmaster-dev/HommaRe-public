@@ -14,6 +14,11 @@
 void homm5_anim_need_update(X86 *c);
 #define FN_0067c060 homm5_anim_need_update
 
+/* 005fa2f0: the game log's text writer; native/bench.c passes the benchmark
+ * scripts' section marks on to the host's log. */
+void homm5_log_text(X86 *c);
+#define FN_005fa2f0 homm5_log_text
+
 /* 0070cf80: the hover-tooltip delay getter (Options.Tooltips.HoverTimeout in
  * ms), asked by the top screen every frame. native/touch.c answers from the
  * host's touch state instead, so a resting finger shows a tooltip at once and
@@ -216,3 +221,29 @@ void homm5_card_window(X86 *c);
 #define FN_007fcc80 homm5_card_window
 void homm5_card_window_combat(X86 *c);
 #define FN_007fd500 homm5_card_window_combat
+
+/* 00c3ec10 (NWorld::CVisitArenaCmd's run) and 00cf45f0 (a hero's "has visited
+ * the building"): the Arena's +2 is never given by the original, whose visit
+ * marks the building before the command checks the mark; native/game_fixes.c
+ * lets the command's check pass. */
+void homm5_arena_cmd(X86 *c);
+#define FN_00c3ec10 homm5_arena_cmd
+#define HOMM5_ARENA_CMD_ORIG fn_00c3ec10
+void homm5_hero_has_visited(X86 *c);
+#define FN_00cf45f0 homm5_hero_has_visited
+#define HOMM5_HAS_VISITED_ORIG fn_00cf45f0
+
+/* 0080c780 (marks the cells a unit can reach) with 00c94470 (what stands
+ * where), 00cc8160 and 00cc9d00 (its path grid) and 00cc85a0 (frees
+ * it): native/battle_area.c does the work of a pass once,
+ * not once a cell. */
+void homm5_area_pass(X86 *c);
+#define FN_0080c780 homm5_area_pass
+void homm5_area_occupancy(X86 *c);
+#define FN_00c94470 homm5_area_occupancy
+void homm5_area_setup(X86 *c);
+#define FN_00cc8160 homm5_area_setup
+void homm5_area_flood(X86 *c);
+#define FN_00cc9d00 homm5_area_flood
+void homm5_area_done(X86 *c);
+#define FN_00cc85a0 homm5_area_done

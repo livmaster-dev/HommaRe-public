@@ -85,6 +85,9 @@ void HOMM5_FN_ANCHOR_AXIS(X86 *c);
 #ifdef HOMM5_SCREEN_SPAN
 void HOMM5_SCREEN_SPAN(float *x, float *w);
 #endif
+#ifdef HOMM5_SCREEN_SPAN_Y
+void HOMM5_SCREEN_SPAN_Y(float *y, float *h);
+#endif
 #ifdef HOMM5_COUNTER_WINDOW
 int HOMM5_COUNTER_WINDOW(uint32_t win);
 #endif
@@ -177,15 +180,18 @@ static int trace_wide(void) {
  * counter's button, a combo box's drop-down list under its field): it stands
  * at its own offset, where one laid out on a stretched root stands at the
  * root's edge plus it. */
-static int placed_from_zero(X86 *c) {
+static int placed_from_zero_on(X86 *c, uint32_t pos) {
     const uint32_t win = c->r[R_EDI];
     const float off = rdf32(c->r[R_ESP] + 12);
     const uint32_t vt = rd32(win);
 #ifdef HOMM5_VT_COMBO_LIST
-    if (vt == HOMM5_VT_COMBO_LIST && near(rdf32(win + 0x64), off))
+    if (vt == HOMM5_VT_COMBO_LIST && near(rdf32(win + pos), off))
         return 1;
 #endif
-    return vt == HOMM5_VT_MS_BUTTON && off > 1.0f && near(rdf32(win + 0x64), off);
+    return vt == HOMM5_VT_MS_BUTTON && off > 1.0f && near(rdf32(win + pos), off);
+}
+static int placed_from_zero(X86 *c) {
+    return placed_from_zero_on(c, 0x64); /* its laid-out x */
 }
 #endif
 
@@ -347,12 +353,71 @@ static int lift_drag_icon(void) {
 #endif
 }
 
+#if defined(HOMM5_STRETCH_ROOTS) && defined(HOMM5_SCREEN_SPAN_Y)
+/* A screen taller than 4:3 (Hammers of Fate, native/hof_screen.c): a root
+ * stretched across the screen (the screens Tribes of the East aligns to the
+ * whole screen) is stretched down it too, so the windows anchored to its top
+ * and bottom stand at the screen's. Its placement down is the game's own
+ * (from the top, 768 high, which the wide-screen pak leaves), so it is laid
+ * out stretched instead, its margins 0 as across. */
+static uint32_t g_stretch_down; /* the root whose x was just stretched */
+
+static void stretch_root_down(X86 *c) {
+    const uint32_t esp = c->r[R_ESP], win = c->r[R_EDI];
+#ifdef HOMM5_COUNTER_WINDOW
+    /* A stack counter (or a drop-down list) placed from the interface's own
+     * top, as across: laid out again from the stretched root's, it stood the
+     * margin higher (after the spellbook closed). */
+    if (rd32(win + WINDOW_PARENT) != 0) {
+        float span_y, span_h;
+        HOMM5_SCREEN_SPAN_Y(&span_y, &span_h);
+        if (span_h > 768.5f && c->r[R_ECX] == EPA_LOW_END && near(rdf32(esp + 4), span_y) &&
+            (HOMM5_COUNTER_WINDOW(win) || placed_from_zero_on(c, 0x68))) {
+            wrf32(esp + 4, 0.0f);
+            wrf32(esp + 8, 768.0f);
+        }
+        return;
+    }
+#endif
+    if (rd32(win + WINDOW_PARENT) != 0 || win != g_stretch_down)
+        return;
+    g_stretch_down = 0;
+    float span_y, span_h;
+    HOMM5_SCREEN_SPAN_Y(&span_y, &span_h);
+    if (c->r[R_ECX] != EPA_LOW_END || !near(rdf32(esp + 4), 0.0f) || !near(rdf32(esp + 8), 768.0f) ||
+        !near(rdf32(esp + 12), 0.0f))
+        return;
+    if (!(span_h > 768.5f)) {
+        /* Laid out again on a screen no taller than 4:3 (a foldable
+         * closed): the size is the one the stretch left, which from the top
+         * put the bottom windows below the screen. The game's own again. */
+        if (rdf32(c->r[R_EDX]) > 768.5f)
+            wrf32(c->r[R_EDX], 768.0f);
+        return;
+    }
+    static int traced;
+    if (trace_wide() && traced < 100) {
+        ++traced;
+        fprintf(stderr, "[wide] root %08x stretched down the screen (%.0f+%.0f)\n", win, span_y, span_h);
+    }
+    homm5_ui_roots_stretched = 1;
+    c->r[R_ECX] = EPA_MARGIN;
+    wrf32(esp + 4, span_y);
+    wrf32(esp + 8, span_h);
+    wrf32(esp + 16, 0.0f);
+    wrf32(esp + 20, 0.0f);
+}
+#endif
+
 void homm5_anchor_axis(X86 *c) {
     const uint32_t esp = c->r[R_ESP];
     if (rd32(esp) == HOMM5_RET_ANCHOR_Y) {
         homm5_phone_layout_axis(c, 1);
         const uint32_t win = c->r[R_EDI], out = rd32(esp + 0x18);
         const float extent = rdf32(c->r[R_EDX]);
+#if defined(HOMM5_STRETCH_ROOTS) && defined(HOMM5_SCREEN_SPAN_Y)
+        stretch_root_down(c);
+#endif
         HOMM5_FN_ANCHOR_AXIS(c);
         if (lift_drag_icon() && win == g_drag_icon && near(extent, DRAG_ICON_H) && out)
             wrf32(out, rdf32(out) - DRAG_ICON_H);
@@ -376,6 +441,12 @@ void homm5_anchor_axis(X86 *c) {
     const float parent_x = rdf32(esp + 4), parent_w = rdf32(esp + 8);
     float span_x, span_w;
     screen_span(&span_x, &span_w);
+#if defined(HOMM5_STRETCH_ROOTS) && defined(HOMM5_SCREEN_SPAN_Y)
+    /* Its y comes next (SetParentRect lays x out first). */
+    if (root)
+        g_stretch_down = anchor == EPA_MARGIN && near(parent_x, 0.0f) && near(parent_w, 1024.0f) ?
+                         c->r[R_EDI] : 0;
+#endif
 #ifdef HOMM5_STRETCH_ROOTS
     /* A root screen gets the 1024 units the game knows; a stretched one gets
      * the whole screen. */

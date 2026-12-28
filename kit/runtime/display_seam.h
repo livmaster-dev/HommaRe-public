@@ -11,10 +11,12 @@ int32_t host_display_anchor(uint64_t id, int8_t h, int8_t v, int clear);
 uint32_t host_display_elements(uint64_t *ids, uint32_t max);
 float host_display_aspect(void);
 /* A game mode with the screen's own shape, landscape, at most `rows` high:
- * what a settings screen offers and an iOS profile starts at ("screen"). */
+ * what a settings screen offers. A screen only a little taller than wide (a
+ * foldable's inner one) is taken as it is, as host_upright_screen has it. */
 static inline void host_display_screen_mode(int32_t sw, int32_t sh, int32_t rows, int32_t *w,
                                             int32_t *h) {
-    int32_t lw = sw > sh ? sw : sh, lh = sw > sh ? sh : sw;
+    const int upright = sw > 0 && (int64_t)sh * 5 > (int64_t)sw * 6;
+    int32_t lw = upright ? sh : sw, lh = upright ? sw : sh;
     if (lh > rows && lh > 0) {
         lw = (int32_t)((int64_t)lw * rows / lh) & ~1;
         lh = rows;
@@ -49,6 +51,9 @@ int mods_energy_saving(void);
  * screen's own, 2 quality (3/4), 3 balanced (0.6), 4 performance (1/2). */
 float mods_render_fraction(int rows);
 int mods_render_quality(void);
+/* Shadows (host.display/shadows), for renderers that can: 0 as the game draws
+ * them, 1 soft edges, 2 soft edges on a shadow map of twice the size. */
+int mods_shadow_quality(void);
 /* The choice from a game's own menu, saved for the next start. */
 void mods_set_render_quality(int choice);
 int mods_display_overlay(void);  /* 0 off, 1 counters, 2 frame-time graph */

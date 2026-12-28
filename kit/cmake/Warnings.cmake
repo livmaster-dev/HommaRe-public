@@ -22,10 +22,25 @@ endfunction()
 # LLVM_PROFILE_FILE=<dir>/game-%c%p.profraw (%c keeps the counters current
 # without a clean exit), merge with `xcrun llvm-profdata merge`, then
 # RECOMP_PGO=<file>.profdata optimizes with that profile.
+# RECOMP_PGO_SKIP lists source file names (chunk_323.c;...) left uninstrumented:
+# a chunk whose instrumented -O2 compile runs for hours (Android NDK clang 21
+# on the base game's chunk_323.c) still gets built, only without counters.
 set(RECOMP_PGO "" CACHE STRING "Translated-code PGO: empty, generate, or a .profdata path")
+set(RECOMP_PGO_SKIP "" CACHE STRING "Source file names compiled without PGO instrumentation")
 function(pop_pgo target)
   if(RECOMP_PGO STREQUAL "generate")
     target_compile_options(${target} PRIVATE -fprofile-instr-generate)
+    if(RECOMP_PGO_SKIP)
+      get_target_property(sources ${target} SOURCES)
+      foreach(src IN LISTS sources)
+        get_filename_component(name ${src} NAME)
+        if(name IN_LIST RECOMP_PGO_SKIP)
+          set_property(SOURCE ${src} TARGET_DIRECTORY ${target} APPEND PROPERTY
+            COMPILE_OPTIONS -fno-profile-instr-generate)
+          message(STATUS "PGO: ${name} left uninstrumented")
+        endif()
+      endforeach()
+    endif()
   elseif(RECOMP_PGO)
     target_compile_options(${target} PRIVATE -fprofile-instr-use=${RECOMP_PGO}
       -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing)

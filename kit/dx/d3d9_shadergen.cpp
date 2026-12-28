@@ -164,6 +164,7 @@ struct Gen {
     std::set<uint32_t> stages; // sampler stages read
     uint32_t color_outputs = 0;
     bool writes_depth = false;
+    bool soft_shadow = false; // d9_soft_shadow is called
     // ps_1_x texm3x2/texm3x3: the rows of the matrix product so far, in d9m (declared on first use).
     bool matrix_declared = false;
     uint32_t matrix_rows = 0;
@@ -891,8 +892,26 @@ struct Gen {
 
 // Walks the program; false with the reason when it cannot be translated.
 bool generate(Gen &g, std::string *why) {
-    for (const Inst &in : g.p.code)
-        g.instruction(in);
+    SoftShadow soft;
+    const bool softened = g.lang != Lang::WGSL && g.variant.soft_shadow && !((g.variant.depth_mask | g.variant.cube_mask) >> 1 & 1) &&
+                          soft_shadow_of(g.p, &soft);
+    for (int i = 0; i < (int)g.p.code.size(); ++i) {
+        const Inst &in = g.p.code[i];
+        if (softened && i == soft.diff) {
+            // The share of the light that is kept away, before the registers change.
+            Src c;
+            c.type = R_CONST;
+            c.index = soft.constant;
+            const std::string uv = (g.variant.projected_mask >> 1 & 1) ? "(tc[1].xy / tc[1].w)" : "tc[1].xy";
+            g.body += g.indent() + "float d9_shade = d9_soft_shadow(tx1, " + uv + ", -(" + g.src(in.src[1]) +
+                      ").w, (0.5 - (" + g.src(c) + ").w) * 0.25);\n";
+            g.soft_shadow = true;
+        }
+        if (softened && i == soft.choice)
+            g.write(in.dst, "mix(" + g.src(in.src[2]) + ", " + g.src(in.src[1]) + ", d9_shade)");
+        else
+            g.instruction(in);
+    }
     if (!g.failed && g.depth != 0)
         g.fail("unclosed loop or if");
     if (g.failed) {
@@ -914,6 +933,47 @@ std::vector<uint32_t> input_registers(const Program &p) {
 }
 
 } // namespace
+
+bool soft_shadow_of(const Program &p, SoftShadow *out) {
+    if (!p.ok || !p.pixel || p.major != 1)
+        return false;
+    // The register a lookup of stage 1 leaves its texel in: t1 (type 3) up to 1.3, r1 in 1.4.
+    const uint32_t texel = p.minor == 4 ? (uint32_t)R_TEMP : (uint32_t)R_ADDR;
+    SoftShadow s;
+    uint32_t w = 0; // the temporary whose w carries the comparison
+    for (int i = 0; i < (int)p.code.size(); ++i) {
+        const Inst &in = p.code[i];
+        const bool to_w = in.has_dst && in.dst.type == R_TEMP && in.dst.mask == 8;
+        if (in.op == OP_ADD && to_w && in.nsrc == 2) {
+            const Src &a = in.src[0], &b = in.src[1];
+            if (in.dst.saturate && in.dst.shift == 2 && a.type == texel && a.index == 1 && !a.mod &&
+                (a.swz >> 6 & 3) == 3 && b.type == texel && b.index != 1 && b.mod == 1 && b.swz == 0xaa) {
+                s = SoftShadow{};
+                s.diff = i;
+                w = in.dst.index;
+                continue;
+            }
+            if (s.diff >= 0 && s.bias < 0 && in.dst.index == w && !in.dst.saturate && !in.dst.shift &&
+                a.type == R_CONST && !a.mod && !a.rel && a.swz == 0xe4 && b.type == R_TEMP &&
+                b.index == w && !b.mod && (b.swz >> 6 & 3) == 3) {
+                s.bias = i;
+                s.constant = a.index;
+                continue;
+            }
+        }
+        if (in.op == OP_CND && s.bias >= 0 && in.nsrc == 3 && in.src[0].type == R_TEMP &&
+            in.src[0].index == w && !in.src[0].mod && in.src[0].swz == 0xff && !(in.dst.mask & 8)) {
+            s.choice = i;
+            if (out)
+                *out = s;
+            return true;
+        }
+        // Anything else that writes the comparison's register ends it.
+        if (s.diff >= 0 && in.has_dst && in.dst.type == R_TEMP && in.dst.index == w && (in.dst.mask & 8))
+            s = SoftShadow{};
+    }
+    return false;
+}
 
 bool vfetch_type_ok(uint32_t t) {
     return t <= 8; // FLOAT1..4, D3DCOLOR, UBYTE4, SHORT2, SHORT4, UBYTE4N
@@ -1050,6 +1110,43 @@ bool pixel_source(const Program &p, const PixelVariant &v, std::string *out, std
              "    float r = t.sample_compare(d9_shadow_sampler, c.xy, saturate(c.z), level(0));\n"
              "    return float4(r, r, r, 1.0);\n"
              "}\n";
+    if (g.soft_shadow) {
+        // The GLSL one below, which says how it works; only the spelling differs.
+        const int texels = v.soft_shadow > 1 ? 4 : 3;
+        s += "static float d9_soft_shadow(texture2d<float> t, float2 uv, float z, float bias) {\n"
+             "    int2 size = int2(t.get_width(), t.get_height()), last = size - 1;\n"
+             "    float2 p = uv * float2(size)" + std::string(texels == 4 ? " - 0.5" : "") + ", b = floor(p);\n"
+             "    float3 dx = dfdx(float3(p, z)), dy = dfdy(float3(p, z));\n"
+             "    float det = dx.x * dy.y - dx.y * dy.x;\n"
+             "    float2 slope = abs(det) > 1e-9\n"
+             "        ? float2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / det : float2(0.0);\n"
+             "    slope = clamp(slope, -0.02, 0.02);\n"
+             "    int2 c = int2(b);\n";
+        s += texels == 4
+                 ? "    float2 f = p - b, g = 1.0 - f, f2 = f * f, g2 = g * g;\n"
+                   "    float2 w0 = g2 * g / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f2 * f) / 6.0;\n"
+                   "    float2 w2 = (4.0 - 6.0 * g2 + 3.0 * g2 * g) / 6.0, w3 = f2 * f / 6.0;\n"
+                   "    float at = z + bias - dot(slope, p - b);\n"
+                 : "    float2 f = p - b - 0.5;\n"
+                   "    float2 w0 = 0.5 * (0.5 - f) * (0.5 - f), w1 = 0.75 - f * f, w2 = 0.5 * (0.5 + f) * (0.5 + f);\n"
+                   "    float at = z + bias - dot(slope, p - b - 0.5);\n";
+        s += "    float s = 0.0;\n";
+        const std::string vec = "float" + std::to_string(texels);
+        for (int y = 0; y < texels; ++y) {
+            std::string heights, columns, plane;
+            for (int x = 0; x < texels; ++x) {
+                const std::string sep = x ? ", " : "", dx = std::to_string(x - 1), dy = std::to_string(y - 1);
+                heights += sep + "t.read(uint2(clamp(c + int2(" + dx + ", " + dy + "), int2(0), last)), 0).a";
+                columns += sep + "w" + std::to_string(x) + ".x";
+                plane += sep + dx + ".0";
+            }
+            s += "    s += w" + std::to_string(y) + ".y * dot(1.0 - step(" + vec + "(" + heights +
+                 "),\n        at + slope.x * " + vec + "(" + plane + ") + slope.y * " + std::to_string(y - 1) +
+                 ".0), " + vec + "(" + columns + "));\n";
+        }
+        s += "    return s;\n"
+             "}\n";
+    }
     bool depth = g.writes_depth;
     uint32_t colors = p.major >= 2 ? (g.color_outputs | 1) : 1;
     s += "struct D9PSOut {\n";
@@ -1081,11 +1178,12 @@ bool pixel_source(const Program &p, const PixelVariant &v, std::string *out, std
     s += g.body;
     s += p.major >= 2 ? "    float4 col = oc[0];\n" : "    float4 col = saturate(r[0]);\n";
     s += "    (void)aL;\n";
-    s += "    if (P.alpha_func != 8 &&\n"
-         "        !d9_cmp(P.alpha_func, floor(saturate(col.a) * 255.0 + 0.5), floor(P.alpha_ref * "
-         "255.0 + 0.5)))\n"
-         "        discard_fragment();\n"
-         "    if (" +
+    if (!v.no_alpha_test)
+        s += "    if (P.alpha_func != 8 &&\n"
+             "        !d9_cmp(P.alpha_func, floor(saturate(col.a) * 255.0 + 0.5), floor(P.alpha_ref * "
+             "255.0 + 0.5)))\n"
+             "        discard_fragment();\n";
+    s += "    if (" +
          std::string(p.major >= 3 ? "false && " : "") +
          "P.fog_mode != 0) {\n"
          "        float f;\n"
@@ -1311,6 +1409,50 @@ bool pixel_source(const d9sh::Program &p, const d9msl::PixelVariant &v, std::str
              "    float r = textureLod(t, vec3(c.xy, clamp(c.z, 0.0, 1.0)), 0.0);\n"
              "    return vec4(r, r, r, 1.0);\n"
              "}\n";
+    if (g.soft_shadow) {
+        // The heights are compared one by one and the answers weighed with a
+        // B-spline (quadratic over 3x3 texels, cubic over 4x4), so an edge is a
+        // smooth ramp that shows no texels. Each height is compared with the
+        // receiver's plane at that texel: with the pixel's own height alone a
+        // slope would shade itself. Texels are fetched, not gathered, and the
+        // loops spelled out: on a PowerVR phone one textureGather costs more
+        // than four texelFetch, arrays and loops again as much.
+        const int texels = v.soft_shadow > 1 ? 4 : 3;
+        s += "float d9_soft_shadow(sampler2D t, vec2 uv, float z, float bias) {\n"
+             "    ivec2 size = textureSize(t, 0), last = size - 1;\n"
+             "    vec2 p = uv * vec2(size)" + std::string(texels == 4 ? " - 0.5" : "") + ", b = floor(p);\n"
+             "    vec3 dx = dFdx(vec3(p, z)), dy = dFdy(vec3(p, z));\n"
+             "    float det = dx.x * dy.y - dx.y * dy.x;\n"
+             "    vec2 slope = abs(det) > 1e-9\n"
+             "        ? vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / det : vec2(0.0);\n"
+             "    slope = clamp(slope, -0.02, 0.02);\n"
+             "    ivec2 c = ivec2(b);\n";
+        // w0, w1, ...: the weights of the columns (x) and rows (y), from the first texel on;
+        // at: the receiver's height under the texel c.
+        s += texels == 4
+                 ? "    mediump vec2 f = p - b, g = 1.0 - f, f2 = f * f, g2 = g * g;\n"
+                   "    mediump vec2 w0 = g2 * g / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f2 * f) / 6.0;\n"
+                   "    mediump vec2 w2 = (4.0 - 6.0 * g2 + 3.0 * g2 * g) / 6.0, w3 = f2 * f / 6.0;\n"
+                   "    float at = z + bias - dot(slope, p - b);\n"
+                 : "    mediump vec2 f = p - b - 0.5;\n"
+                   "    mediump vec2 w0 = 0.5 * (0.5 - f) * (0.5 - f), w1 = 0.75 - f * f, w2 = 0.5 * (0.5 + f) * (0.5 + f);\n"
+                   "    float at = z + bias - dot(slope, p - b - 0.5);\n";
+        s += "    mediump float s = 0.0;\n";
+        const std::string vec = "vec" + std::to_string(texels);
+        for (int y = 0; y < texels; ++y) {
+            std::string heights, columns, plane;
+            for (int x = 0; x < texels; ++x) {
+                const std::string sep = x ? ", " : "", dx = std::to_string(x - 1), dy = std::to_string(y - 1);
+                heights += sep + "texelFetch(t, clamp(c + ivec2(" + dx + ", " + dy + "), ivec2(0), last), 0).a";
+                columns += sep + "w" + std::to_string(x) + ".x";
+                plane += sep + dx + ".0";
+            }
+            s += "    s += w" + std::to_string(y) + ".y * dot(1.0 - step(" + vec + "(" + heights + "),\n        at + slope.x * " +
+                 vec + "(" + plane + ") + slope.y * " + std::to_string(y - 1) + ".0), " + vec + "(" + columns + "));\n";
+        }
+        s += "    return s;\n"
+             "}\n";
+    }
     s += kVaryingsIn;
     const bool depth = g.writes_depth;
     const uint32_t colors = p.major >= 2 ? (g.color_outputs | 1) : 1;
@@ -1329,11 +1471,12 @@ bool pixel_source(const d9sh::Program &p, const d9msl::PixelVariant &v, std::str
          "    vec4 odepth = vec4(gl_FragCoord.z);\n";
     s += g.body;
     s += p.major >= 2 ? "    vec4 col = oc[0];\n" : "    vec4 col = clamp(r[0], 0.0, 1.0);\n";
-    s += "    if (P.alpha_func != 8 &&\n"
-         "        !d9_cmp(P.alpha_func, floor(clamp(col.a, 0.0, 1.0) * 255.0 + 0.5), "
-         "floor(P.alpha_ref * 255.0 + 0.5)))\n"
-         "        discard;\n"
-         "    if (" +
+    if (!v.no_alpha_test)
+        s += "    if (P.alpha_func != 8 &&\n"
+             "        !d9_cmp(P.alpha_func, floor(clamp(col.a, 0.0, 1.0) * 255.0 + 0.5), "
+             "floor(P.alpha_ref * 255.0 + 0.5)))\n"
+             "        discard;\n";
+    s += "    if (" +
          std::string(p.major >= 3 ? "false && " : "") +
          "P.fog_mode != 0) {\n"
          "        float f;\n"

@@ -167,6 +167,16 @@ function(pop_ios_bundle target)
               $<TARGET_BUNDLE_CONTENT_DIR:${target}>/native-screens-fonts
       VERBATIM)
   endif()
+  # Their own pictures (native-screens/art/: the panels' slate grain), read
+  # by the screens at run time; the .png files alone, not the scripts making them.
+  file(GLOB pop_screen_art ${RECOMP_GAME_DIR}/native-screens/art/*.png)
+  if(pop_screen_art)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:${target}>/native-screens-art
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${pop_screen_art}
+              $<TARGET_BUNDLE_CONTENT_DIR:${target}>/native-screens-art
+      VERBATIM)
+  endif()
   # The game's shipped on-screen control layouts, when it has any (spec
   # section 5): host_resource("controls") is the flat bundle's own root here.
   add_custom_command(TARGET ${target} POST_BUILD

@@ -1,27 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="@bundle_id@">
+    <!-- Vulkan 1.1 is what the game draws with. Not required: on a device
+         without it (some Chromebooks' ARCVM) the app still installs and its
+         launcher, drawn in software, says why the game cannot start there
+         (host/sdl/main.cpp) rather than the store or the installer refusing. -->
     <uses-feature android:name="android.hardware.vulkan.version"
-        android:version="0x401000" android:required="true" />
+        android:version="0x401000" android:required="false" />
+    <!-- A Chromebook without a touchscreen plays with its touchpad and keyboard. -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <!-- The launcher's import keeps running in a foreground service. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Device rumble and button taps (host/sdl/platform_ui_desktop.cpp). -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Network play (the game's own sockets, kit/runtime). Finding games on
+         the local network sends and receives UDP broadcasts and multicast,
+         which Android drops for an app unless it holds a
+         WifiManager.MulticastLock while it listens: CHANGE_WIFI_MULTICAST_STATE
+         lets it take one. ACCESS_NETWORK_STATE answers whether there is a
+         network at all. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- appCategory game: Android 16 ignores an app's orientation lock on a
+         large screen (a tablet, an unfolded foldable), except a game's, and
+         the game plays in landscape there. -->
     <application android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:appCategory="game"
         android:requestLegacyExternalStorage="false"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-        android:hardwareAccelerated="true">
+        android:hardwareAccelerated="true"
+        android:resizeableActivity="true">
+        <!-- simpleperf and Perfetto may sample this app from adb (USB
+             debugging on) in a release build too, to find what a frame
+             spends its CPU on; nothing else can. -->
+        <profileable android:shell="true" />
         <activity android:name="dev.recompkit.RecompActivity"
             android:screenOrientation="fullUser"
             android:launchMode="singleTask"
-            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:resizeableActivity="true"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
             android:exported="true">
+            <!-- A window on a Chromebook's desktop (or Android's desktop
+                 windowing) opens landscape at a size the game's 1024x768
+                 fits, and is resizable from there. -->
+            <layout android:defaultWidth="1280dp" android:defaultHeight="800dp"
+                android:minWidth="800dp" android:minHeight="600dp" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <!-- "Open with" on a ZIP of the game imports it. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -29,6 +61,21 @@
                 <data android:scheme="content" android:mimeType="application/zip" />
             </intent-filter>
         </activity>
+        <!-- GOG.com's sign-in page, for installing from the player's library. -->
+        <activity android:name="dev.recompkit.GogSignInActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:exported="false" />
+        <!-- The app icon's Send logs shortcut: the logs without the game. -->
+        <activity android:name="dev.recompkit.LogsActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:exported="true" />
+        <!-- The logs' archive the share sheet sends (Logs.share). -->
+        <provider android:name="dev.recompkit.LogsProvider"
+            android:authorities="${applicationId}.logs"
+            android:grantUriPermissions="true"
+            android:exported="false" />
         <service android:name="dev.recompkit.ImportService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />

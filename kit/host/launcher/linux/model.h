@@ -15,9 +15,11 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -133,6 +135,45 @@ class Model {
     bool skip_intro() const {
         return skip_intro_;
     }
+    // A phone or tablet (Android's touch form): its own settings are offered.
+    bool touch() const {
+        return touch_;
+    }
+    // host.touch/battle_cells: tap an enemy, then the cell to strike from.
+    bool battle_cells() const {
+        return battle_cells_;
+    }
+    // host.ui/phone_interface: 0 never, 1 by the device, 2 always.
+    int phone_interface() const {
+        return phone_interface_;
+    }
+    // host.ui/native_menus: 1 the game's menus drawn natively, 2 the game's own.
+    bool native_menus() const {
+        return native_menus_;
+    }
+    void set_native_menus(bool on);
+    // host.display/render_quality: the 3D's size on a touch device, upscaled.
+    int render_quality() const {
+        return render_quality_;
+    }
+    void set_render_quality(int value);
+    // host.display/shadows: 0 the game's own, 1 soft, 2 soft and detailed.
+    int shadows() const {
+        return shadows_;
+    }
+    void set_shadows(int value);
+    // host.touch/hotkeys: the game's commands on the control panel.
+    bool command_panel() const {
+        return command_panel_;
+    }
+    void set_command_panel(bool on);
+    // host.touch/native: a finger's gestures handed to the game at their point.
+    bool native_touch() const {
+        return native_touch_;
+    }
+    void set_native_touch(bool on);
+    void set_battle_cells(bool on);
+    void set_phone_interface(int value);
     void set_frame_limit(int value);
     void set_energy_saver(int value);
     void set_idle_frames(int value);
@@ -156,17 +197,79 @@ class Model {
     void cancel_import();
     void pick_folder();
     void pick_installer(const std::string &message = "");
+
+    // GOG.com (gog.h): the player signs in and the games they own there are
+    // downloaded, where the platform offers it (Android).
+    bool gog_available() const;
+    bool gog_shown() const {
+        return gog_shown_;
+    }
+    void show_gog();
+    void hide_gog() {
+        gog_shown_ = false;
+    }
+    // The signed-in account's name ("" when GOG gave none); nothing when no one is.
+    const std::optional<std::string> &gog_account() const {
+        return gog_account_;
+    }
+    // The GOG ids of the account's games; nothing until known.
+    const std::optional<std::set<std::string>> &gog_owned() const {
+        return gog_owned_;
+    }
+    // A sign-in or a look at the library is under way.
+    bool gog_busy() const {
+        return gog_busy_;
+    }
+    // What went wrong in the GOG panel, shown there.
+    const std::string &gog_error() const {
+        return gog_error_;
+    }
+    // The language of the game's files a download brings (a code of gog_languages()).
+    const std::string &gog_language() const {
+        return gog_language_;
+    }
+    void set_gog_language(const std::string &code);
+    // The languages offered: those every installer has a manifest for,
+    // whose files are checked against it.
+    std::vector<std::string> gog_languages() const;
+    // About how much `installer`'s download is in the chosen language (0: not known yet).
+    int64_t gog_size(const std::string &installer) const;
+    void gog_sign_in();
+    void gog_sign_out();
+    // Downloads `installer`'s games into the Games folder; `source` resumes
+    // an unfinished download (its build and language).
+    void download_from_gog(const InstallerSpec &installer,
+                           const std::optional<InstallMarker::Gog> &source = std::nullopt);
     void reveal_selected();
     void reveal_saves();
+    // The saves of every game in the app to a ZIP the player places, and back
+    // (Android: they are in the app's own storage, out of the Files app's
+    // reach); the outcome as a notice.
+    void export_saves();
+    void import_saves();
+    static bool can_transfer_saves();
+    // Whether this platform has a file manager to show a folder in (not on
+    // Android, where the game and the saves are in the app's own storage).
+    static bool can_reveal();
+    // The logs to the system's share sheet, for a bug report (Android: a
+    // player has no other way to reach them).
+    void share_logs();
+    static bool can_share_logs();
 
   private:
     struct Shared;
     using Task = std::function<void(Model &)>;
     static void post(const std::shared_ptr<Shared> &shared, Task task);
     void apply(const std::map<std::string, Found> &found);
+    // Android: what the system's picker handed back, made into paths on a
+    // worker (a copy shows as one), then accepted (android_files.h).
+    void import_picked(std::function<Outcome(const ProgressFn &, std::vector<std::string> *)> materialize);
     std::vector<std::string> candidate_roots() const;
     void remember(const std::string &root);
     void install_next();
+    void gog_signed_in(const std::string &code);
+    void refresh_gog_library();
+    void refresh_gog_sizes();
     // Runs `work` on a thread of its own; it hands results back with post().
     void run_worker(std::function<void(const std::shared_ptr<Shared> &)> work);
     bool store(const char *key, int value);
@@ -184,6 +287,11 @@ class Model {
     std::string notice_;
     int frame_limit_ = 2, energy_saver_ = 0, idle_frames_ = 0, ui_bounds_ = 0;
     bool gpu_skin_ = true, skip_intro_ = false;
+    bool touch_ = false, battle_cells_ = true, native_menus_ = false;
+    bool command_panel_ = true, native_touch_ = false;
+    int render_quality_ = 0;
+    int shadows_ = 0;
+    int phone_interface_ = 1;
 
     // launcher.json: the remembered folders and the last game.
     std::vector<std::string> roots_;
@@ -191,6 +299,12 @@ class Model {
     // GOG installers waiting for the one being installed; updates queued with
     // installers say nothing when there is nothing to do.
     std::vector<std::string> install_queue_, quiet_patches_;
+
+    bool gog_shown_ = false, gog_busy_ = false;
+    std::optional<std::string> gog_account_;
+    std::optional<std::set<std::string>> gog_owned_;
+    std::string gog_error_, gog_language_;
+    std::map<std::string, int64_t> gog_sizes_;
 
     std::shared_ptr<Shared> shared_;
     // The install under way stops when this is set.

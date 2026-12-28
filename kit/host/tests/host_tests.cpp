@@ -6668,6 +6668,65 @@ static void test_newest_sealed_wins_and_oldest_drops() {
     CHECK(host_present_test_released(2));
     host_present_stop();
 }
+// Repeats are limited to one per pacing period, however often the worker wakes
+// (on Vulkan every GPU acknowledgement wakes it); sealed frames are not limited.
+static void test_repeat_limited_to_one_per_period() {
+    host_present_test_begin(false, false);
+    host_present_test_repeat_limit(1);
+    const double period = 1.0 / 60;
+    host_present_test_seal(1);
+    CHECK(host_present_test_window_wake(0));
+    host_present_test_command_done(1);
+    host_present_test_presented(1, 0.001);
+    CHECK_EQ(host_present_unique_completed(), 1u);
+    // Several wakes inside the period of frame 1's submission: nothing goes out.
+    for (double ts : {0.001, 0.005, 0.01, 0.9 * period - 0.0001})
+        CHECK(host_present_test_window_wake(ts, false, true));
+    CHECK_EQ(host_present_repeats(), 0u);
+    CHECK_EQ(host_present_test_in_flight(), 0u);
+    // One period after the submission the first repeat is allowed.
+    CHECK(host_present_test_window_wake(period, false, true));
+    CHECK_EQ(host_present_repeats(), 1u);
+    host_present_test_command_done(1);
+    host_present_test_presented(1, period + 0.001);
+    // Wakes within the new period produce no second repeat; the next period does.
+    for (double ts : {period + 0.002, period + 0.008, period + 0.012})
+        CHECK(host_present_test_window_wake(ts, false, true));
+    CHECK_EQ(host_present_repeats(), 1u);
+    // A newly sealed frame is taken at once, inside the period.
+    host_present_test_seal(2);
+    CHECK(host_present_test_window_wake(period + 0.013));
+    CHECK_EQ(host_present_test_in_flight(), 2u);
+    host_present_test_command_done(2);
+    host_present_test_presented(2, period + 0.014);
+    CHECK_EQ(host_present_unique_completed(), 2u);
+    CHECK(host_present_test_window_wake(period + 0.015, false, true));
+    CHECK_EQ(host_present_repeats(), 1u);
+    CHECK(host_present_test_window_wake(2 * period + 0.013, false, true));
+    CHECK_EQ(host_present_repeats(), 2u);
+    host_present_stop();
+}
+// Per-frame composites are recycled: the pool, not the device, supplies them
+// once it has warmed up.
+static void test_frame_composites_are_pooled() {
+    gpu::FakeDevice device;
+    host_present_set_device(&device);
+    host_present_start_offscreen(8, 8);
+    std::vector<uint8_t> px(8 * 8 * 4, 7);
+    host_present_stage_rgba(px.data(), 8, 8);
+    for (uint64_t id = 1; id <= 20; ++id) {
+        host_present_test_seal(id, HOST_SCREEN_MENU, false);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (host_present_test_last_id() != id && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK_EQ(host_present_test_last_id(), id);
+        host_present_stage_rgba(px.data(), 8, 8);
+    }
+    CHECK(host_present_composites_created() >= 1u);
+    CHECK(host_present_composites_created() <= 4u);
+    host_present_stop();
+    host_present_set_device(g_gpu.get());
+}
 static void test_repeat_counted_not_completed() {
     host_present_test_begin();
     host_present_test_seal(1);
@@ -6676,6 +6735,16 @@ static void test_repeat_counted_not_completed() {
     CHECK_EQ(host_present_repeats(), 1u);
     CHECK_EQ(host_present_unique_completed(), 1u);
     host_present_stop();
+}
+static void test_repeat_only_when_image_changes() {
+    // Issue #62: a 60 FPS limit on a 144 Hz display re-presented every
+    // refresh, and Metal's HUD read ~105 FPS. An unchanged image is not repeated.
+    CHECK(!host_present_repeat_needed(1.0 / 60, 0, 0, 0));
+    CHECK(!host_present_repeat_needed(1.0 / 30, 0, 0, 0));
+    CHECK(host_present_repeat_needed(1.0 / 60, 1, 0, 0)); // window resized
+    CHECK(host_present_repeat_needed(1.0 / 60, 0, 1, 0)); // host prompt
+    CHECK(host_present_repeat_needed(1.0 / 60, 0, 0, 1)); // touch controls
+    CHECK(host_present_repeat_needed(0.5, 0, 0, 0));      // loading: keep overlays live
 }
 static void test_frame_immutable_after_seal() {
     host_present_test_begin();
@@ -7873,6 +7942,9 @@ static void test_presentation_service() {
     test_presenter_menu_ui_and_movie_pixels();
     test_newest_sealed_wins_and_oldest_drops();
     test_repeat_counted_not_completed();
+    test_repeat_limited_to_one_per_period();
+    test_frame_composites_are_pooled();
+    test_repeat_only_when_image_changes();
     test_frame_immutable_after_seal();
     test_release_after_completion_and_presentation();
     test_dropped_prefix_lifetime();
@@ -10346,7 +10418,7 @@ static void test_game_rect_landscape_is_todays_placement() {
     const int drawables[][2] = {{1920, 1080}, {2560, 1440}, {1334, 750},  // 16:9
                                 {1024, 768},  {2048, 1536}, {800, 600},   // 4:3
                                 {2560, 1080}, {3440, 1440}, {2532, 1170}, // 21:9 and wider
-                                {1000, 1000}};                            // square is landscape
+                                {1000, 1000}, {2076, 2152}}; // square, a foldable a little taller
     const int games[][2] = {{640, 480}, {800, 600}, {3840, 2160}};
     for (const auto &d : drawables)
         for (const auto &g : games)
@@ -10460,6 +10532,25 @@ static void test_landscape_screen_size() {
     host_landscape_screen_size(1000, 1000, &w, &h);
     CHECK_EQ(w, 1000);
     CHECK_EQ(h, 1000);
+    // A foldable's inner screen, a little taller than wide, is taken as it is;
+    // turned, too. An upright 3:4 tablet still counts as upright.
+    host_landscape_screen_size(2076, 2152, &w, &h);
+    CHECK_EQ(w, 2076);
+    CHECK_EQ(h, 2152);
+    host_landscape_screen_size(2152, 2076, &w, &h);
+    CHECK_EQ(w, 2152);
+    CHECK_EQ(h, 2076);
+    host_landscape_screen_size(1536, 2048, &w, &h);
+    CHECK_EQ(w, 2048);
+    CHECK_EQ(h, 1536);
+    // The mode offered at 1200 rows keeps the same rule.
+    int32_t mw = 0, mh = 0;
+    host_display_screen_mode(2076, 2152, 1200, &mw, &mh);
+    CHECK_EQ(mw, 1156);
+    CHECK_EQ(mh, 1200);
+    host_display_screen_mode(390, 844, 1200, &mw, &mh);
+    CHECK_EQ(mw, 844);
+    CHECK_EQ(mh, 390);
 }
 
 static void test_display_settings_bridge() {

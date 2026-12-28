@@ -19,6 +19,7 @@
 #include "dx.h"
 #include "../runtime/guest.h"
 #include "../runtime/memory.h"
+#include "../runtime/vb_store.h"
 #include "../runtime/display_seam.h"
 #include "../runtime/win32.h"
 #include "../platform/os.h"
@@ -224,8 +225,26 @@ static void put_display_mode(uint32_t p, uint32_t w = 1280, uint32_t h = 960) {
     wr32(p + 8, 60);
     wr32(p + 12, 22);
 }
+// RECOMP_TRACE_D3D9_SETUP=1: the modes, sizes and device parameters a game
+// asks for and gets, and its window's client size (runtime/user32.cpp): how
+// it came to the size it draws at.
+static bool trace_setup() {
+    static const bool on = recomp_env("TRACE_D3D9_SETUP") != nullptr;
+    return on;
+}
+static void trace_present(const char *what, uint32_t p) {
+    if (!trace_setup() || !p)
+        return;
+    LOGW("[setup] %s: back buffer %ux%u format %u count %u, multisample %u/%u, swap %u, window %08x, "
+         "windowed %u, auto depth %u format %u, flags %x, refresh %u, interval %x",
+         what, rd32(p + 0), rd32(p + 4), rd32(p + 8), rd32(p + 12), rd32(p + 16), rd32(p + 20),
+         rd32(p + 24), rd32(p + 28), rd32(p + 32), rd32(p + 36), rd32(p + 40), rd32(p + 44),
+         rd32(p + 48), rd32(p + 52));
+}
 // (this, Adapter, Format)
 void D9_GetAdapterModeCount(X86 *c) {
+    if (trace_setup())
+        LOGW("[setup] GetAdapterModeCount = %zu", display_modes().size());
     set_eax(c, (uint32_t)display_modes().size());
 }
 // (this, Adapter, Format, Mode, pMode)
@@ -237,6 +256,8 @@ void D9_EnumAdapterModes(X86 *c) {
         return;
     }
     put_display_mode(arg(c, 4), modes[i].w, modes[i].h);
+    if (trace_setup())
+        LOGW("[setup] EnumAdapterModes(%u) = %ux%u", i, modes[i].w, modes[i].h);
     com_ret(c, D3D_OK9);
 }
 // The desktop's mode is the display's own size (what display_modes() ends
@@ -250,6 +271,8 @@ void D9_GetAdapterDisplayMode(X86 *c) {
         put_display_mode(arg(c, 2), (uint32_t)dw, (uint32_t)dh);
     else
         put_display_mode(arg(c, 2));
+    if (trace_setup())
+        LOGW("[setup] GetAdapterDisplayMode = %dx%d", dw > 0 ? dw : 1280, dh > 0 ? dh : 960);
     com_ret(c, D3D_OK9);
 }
 void D9_CheckDeviceType(X86 *c) {
@@ -428,6 +451,7 @@ void D9_CreateDevice(X86 *c) {
         return;
     }
     com_out_ptr(out, 0);
+    trace_present("CreateDevice", present);
     // Direct3D 9 resets the calling thread's FPU at device creation unless the
     // behaviour flags (arg 4) hold D3DCREATE_FPU_PRESERVE (2): it masks every
     // floating-point exception (and selects single precision). NFS Carbon
@@ -614,6 +638,7 @@ static void device_forget_buffers(ComObj *dev);
 void Dev_Reset(X86 *c) {
     ComObj *dev = this_device9(c);
     uint32_t present = arg(c, 1);
+    trace_present("Reset", present);
     if (!dev || !present) {
         com_ret(c, D3DERR_INVALIDCALL);
         return;
@@ -896,7 +921,12 @@ static void frame_stats_tick() {
     g_frame_stats = {};
     t0 = now;
 }
+// The host's performance hint (sdl/main.cpp, Android): a frame of the game's
+// work done, on the game's thread; nothing where no host has one (a weak
+// reference alone does not link on macOS).
+extern "C" __attribute__((weak)) void host_game_frame_done(void) {}
 void Dev_Present(X86 *c) {
+    host_game_frame_done();
     phase_log_tick();
     if (sync_stats_on()) {
         sync_stats_faults();
@@ -1634,6 +1664,9 @@ struct HostPageState {
     uint8_t streak;       // frames in a row it was written (faulted or changed)
     uint8_t changed;      // a compare in it found a change this frame
     uint8_t equal;        // equal compares after a newer Lock since its last change
+    // A prewrite hint's page left writable from then on (RECOMP_D3D9_PREWRITE_PIN=1,
+    // off by default: fewer mprotects, but every draw compares open pages).
+    uint8_t pinned;
 };
 static HostPageState *g_hps = nullptr; // per host page, like g_prot
 static uint32_t g_prot_frame_no = 1;
@@ -1758,7 +1791,7 @@ static void prot_frame() {
             st.changed = 0;
         }
     auto keep = [&](uint32_t p) {
-        return g_sticky_n > 0 && g_hps && g_hps[p].streak >= g_sticky_n;
+        return g_hps && (g_hps[p].pinned || (g_sticky_n > 0 && g_hps[p].streak >= g_sticky_n));
     };
     for (uint32_t p = 0; p < g_prot_pages;) {
         if (g_prot[p] || !prot_page_tracked(p)) {
@@ -2142,7 +2175,8 @@ static void gpu_sync_buffer_range_(ComObj *b, uint64_t lo, uint64_t hi) {
             if (open_page && reread && g_reclose_n > 0 && g_hps) {
                 const uint32_t h = (b->pixels + p - g_track_base) >> hp_shift;
                 HostPageState &st = g_hps[h];
-                if (++st.equal >= g_reclose_n && !(g_sticky_n > 0 && st.streak >= g_sticky_n)) {
+                if (++st.equal >= g_reclose_n && !st.pinned &&
+                    !(g_sticky_n > 0 && st.streak >= g_sticky_n)) {
                     // Every 4 KB page of it stays marked written, so the next
                     // draw that reads one compares it whole, once.
                     st.equal = 0;
@@ -3103,7 +3137,9 @@ extern "C" void d3d9_prewrite(uint32_t buffer, uint32_t offset, uint32_t bytes) 
         const char *v = recomp_env("D3D9_PREWRITE");
         return !(v && v[0] == '0');
     }();
-    if (!on || !bytes || !g_track_len)
+    // With a second mapping the writers mark and store through it (vb_store.h):
+    // opening the pages would only cost the mprotects it saves.
+    if (!on || !bytes || !g_track_len || g_mem_alias)
         return;
 #if D9_PAGE_PROTECT
     if (!g_prewrite_live)
@@ -3122,8 +3158,19 @@ extern "C" void d3d9_prewrite(uint32_t buffer, uint32_t offset, uint32_t bytes) 
         const uint32_t hp = host_page();
         uint32_t p = (lo - g_track_base) >> g_host_page_shift;
         const uint32_t e = std::min(((hi - 1 - g_track_base) >> g_host_page_shift) + 1, g_prot_pages);
+        // RECOMP_D3D9_PREWRITE_PIN=1: off by default. Measured on a Pixel
+        // Fold: the mprotects went (~1.8 ms a frame) but every draw then
+        // compared the open pages, and the sync grew from ~2 to 7-9 ms.
+        static const bool pin = [] {
+            const char *v = recomp_env("D3D9_PREWRITE_PIN");
+            return v && v[0] == '1';
+        }();
         while (p < e) {
             if (!g_prot[p]) {
+                // Already open (pinned, or written this frame): written again.
+                if (pin && g_hps && g_hps[p].pinned)
+                    for (uint32_t k = 0; k < hp >> 12; ++k)
+                        g_track_pages[(p * hp >> 12) + k] = 1;
                 ++p;
                 continue;
             }
@@ -3131,8 +3178,10 @@ extern "C" void d3d9_prewrite(uint32_t buffer, uint32_t offset, uint32_t bytes) 
             while (q < e && g_prot[q]) {
                 for (uint32_t k = 0; k < hp >> 12; ++k)
                     g_track_pages[(q * hp >> 12) + k] = 1;
-                if (g_hps)
+                if (g_hps) {
                     g_hps[q].open_frame = g_prot_frame_no;
+                    g_hps[q].pinned = pin;
+                }
                 ++q;
             }
             prot_set(g_track_base + p * hp, (q - p) * hp, false);

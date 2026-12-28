@@ -570,6 +570,12 @@ int hk_document(const HkBind *binds, int n, const char *const *sections, int nse
             c->actions ? find_any(binds, n, c->actions, sections, nsections) : NULL;
         if (c->actions && !bind)
             continue;
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+        /* A view drawn natively (the skill wheel): only Apple's platforms
+         * and Android draw one (native_screens.c wheel_platform). */
+        if (!strcmp(c->kind, "screen"))
+            continue;
+#endif
         put(&b, count++ ? ",{\"id\":" : "{\"id\":");
         put_str(&b, c->id);
         put(&b, ",\"label\":");

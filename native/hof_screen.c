@@ -1,5 +1,6 @@
-/* native/hof_screen.c - Hammers of Fate's interface on screens wider than 4:3
- * (design notes ultrawide-plan.md, section 6). Hammers of Fate only.
+/* native/hof_screen.c - Hammers of Fate's interface on screens wider (or
+ * taller) than 4:3 (design notes ultrawide-plan.md, section 6). Hammers of
+ * Fate only.
  *
  * The 2.1 exe has a CVirtualScreenController (vtable 01032b04) but no
  * wide-screen code: SetScreenSize (00e500d0) stores the screen size in
@@ -15,6 +16,10 @@
  * an effective width of height * 4/3 (the same scale across as down) and moves
  * the origin by the margin that centres the 1024-wide interface:
  *   origin x = game's origin x - (width - effective width) / 2 * 1024 / effective
+ * A screen taller than 4:3 (a foldable's inner one, near square) gets the
+ * same down: an effective height of width * 3/4 and the 768-high interface
+ * centred, where it was stretched 1.3 times down, the 3D scene and the
+ * loading pictures with it.
  * The screen-size getters (00e500b0, 00e437c0) answer the effective size too,
  * which the interface's text and glyph scaling take (see size_mode), and
  * SetOrigin/GetOrigin (00e50100/00e50130) keep the game's own origin apart
@@ -25,7 +30,9 @@
  * 007bfd98 and hands it to the camera (vtable +0x34 -> 009fffa0 -> 009ffda0),
  * so on a wide screen the picture was 4:3 stretched across. That one call now
  * gets the screen's own aspect, S3 = {1024 + 2m, 768} with m the margin
- * above; Hor+ (native/horplus.c) then widens the view from 4:3. The pick and
+ * above ({1024, 768 + 2m} on a taller screen, which keeps a 4:3 screen's
+ * vertical angle as the engine does); Hor+ (native/horplus.c) then widens the
+ * view from 4:3. The pick and
  * the world -> screen projection invert the scene's matrix with a size they
  * are given and work in interface units (the cursor comes from 00e43ca0):
  * given the 1024x768 or S3 size, they now work in S3 with x shifted by m, so
@@ -57,7 +64,8 @@ enum {
 static int g_known;          /* SetScreenSize has run */
 static float g_real_w, g_real_h;
 static float g_margin_x;     /* virtual units the origin is moved by */
-static float g_game_origin_x;
+static float g_margin_y;     /* the same down, on a screen taller than 4:3 */
+static float g_game_origin_x, g_game_origin_y;
 static int g_mode_changes;   /* SetScreenSize with another size than before */
 
 static int env_flag(const char *name, int fallback) {
@@ -83,28 +91,35 @@ static void ret_args(X86 *c, uint32_t arg_bytes) {
 void hof_set_screen_size(X86 *c) {
     const uint32_t esp = c->r[R_ESP];
     const float w = (float)(int32_t)rd32(esp + 4u), h = (float)(int32_t)rd32(esp + 8u);
-    if (!g_known)
+    if (!g_known) {
         g_game_origin_x = rdf32(ORIGIN_X);
+        g_game_origin_y = rdf32(ORIGIN_Y);
+    }
     else if (w != g_real_w || h != g_real_h)
         ++g_mode_changes;
     g_known = 1;
     g_real_w = w;
     g_real_h = h;
-    float eff = w;
+    float eff = w, eff_h = h;
     g_margin_x = 0.0f;
+    g_margin_y = 0.0f;
     if (wide_ui() && h > 0.0f && w * 3.0f > h * 4.0f) {
         eff = h * (1024.0f / 768.0f);
         g_margin_x = (w - eff) * 0.5f * (1024.0f / eff);
+    } else if (wide_ui() && w > 0.0f && w * 3.0f < h * 4.0f) {
+        eff_h = w * (768.0f / 1024.0f);
+        g_margin_y = (h - eff_h) * 0.5f * (768.0f / eff_h);
     }
     wrf32(SCREEN_W, eff);
-    wrf32(SCREEN_H, h);
+    wrf32(SCREEN_H, eff_h);
     wrf32(ORIGIN_X, g_game_origin_x - g_margin_x);
+    wrf32(ORIGIN_Y, g_game_origin_y - g_margin_y);
     static float told_w = -1, told_h = -1;
     if (getenv("RECOMP_TRACE_WIDE") && (w != told_w || h != told_h)) {
         told_w = w;
         told_h = h;
-        fprintf(stderr, "[wide] screen %.0fx%.0f: interface %.0f wide, origin x %.1f\n", w, h,
-                eff, g_game_origin_x - g_margin_x);
+        fprintf(stderr, "[wide] screen %.0fx%.0f: interface %.0fx%.0f, origin %.1f,%.1f\n", w, h,
+                eff, eff_h, g_game_origin_x - g_margin_x, g_game_origin_y - g_margin_y);
     }
     ret_args(c, 8u);
 }
@@ -127,6 +142,13 @@ int hof_screen_mode_changes(void) {
 void hof_screen_span(float *x, float *w) {
     *x = -g_margin_x;
     *w = 1024.0f + 2.0f * g_margin_x;
+}
+
+/* HOMM5_SCREEN_SPAN_Y for native/ui_bounds.c: the same down, from -m to
+ * 768 + m on a screen taller than 4:3. */
+void hof_screen_span_y(float *y, float *h) {
+    *y = -g_margin_y;
+    *h = 768.0f + 2.0f * g_margin_y;
 }
 
 static float real_w(void) {
@@ -183,8 +205,9 @@ void hof_screen_size_f(X86 *c) {
 void hof_set_origin(X86 *c) {
     const uint32_t esp = c->r[R_ESP];
     g_game_origin_x = (float)(int32_t)rd32(esp + 4u);
+    g_game_origin_y = (float)(int32_t)rd32(esp + 8u);
     wrf32(ORIGIN_X, g_game_origin_x - g_margin_x);
-    wrf32(ORIGIN_Y, (float)(int32_t)rd32(esp + 8u));
+    wrf32(ORIGIN_Y, g_game_origin_y - g_margin_y);
     ret_args(c, 8u);
 }
 
@@ -193,7 +216,7 @@ void hof_get_origin(X86 *c) {
     const uint32_t esp = c->r[R_ESP];
     const uint32_t px = rd32(esp + 4u), py = rd32(esp + 8u);
     wr32(px, (uint32_t)(int32_t)(rdf32(ORIGIN_X) + g_margin_x));
-    wr32(py, (uint32_t)(int32_t)rdf32(ORIGIN_Y));
+    wr32(py, (uint32_t)(int32_t)(rdf32(ORIGIN_Y) + g_margin_y));
     c->r[R_EAX] = py;
     ret_args(c, 8u);
 }
@@ -230,14 +253,17 @@ static int trace_scene(void) {
 static float scene_width(void) {
     return 1024.0f + 2.0f * g_margin_x;
 }
+static float scene_height(void) {
+    return 768.0f + 2.0f * g_margin_y;
+}
 
 /* A size the scene's matrix was built for (or the plain interface size the
- * game passes beside it), on a wide screen. */
+ * game passes beside it), on a wide (or tall) screen. */
 static int scene_sized(uint32_t size) {
-    if (!(g_margin_x > 0.0f) || !size)
+    if (!(g_margin_x > 0.0f || g_margin_y > 0.0f) || !size)
         return 0;
     const float w = rdf32(size), h = rdf32(size + 4u);
-    return h == 768.0f && (w == 1024.0f || w == scene_width());
+    return (w == 1024.0f && h == 768.0f) || (w == scene_width() && h == scene_height());
 }
 
 /* 00e437a0: GetVirtualSize (fastcall: ECX the out pair; returns ECX). The
@@ -251,7 +277,7 @@ void hof_virtual_size(X86 *c) {
     const int book = ret == RET_BOOK_CAMERA || ret == RET_BOOK_PICK_SIZE;
     const int scene = ret == RET_SCENE_SIZE || (book && homm5_horplus());
     wrf32(out, scene ? scene_width() : 1024.0f);
-    wrf32(out + 4u, 768.0f);
+    wrf32(out + 4u, scene ? scene_height() : 768.0f);
     c->r[R_EAX] = out;
     ret_args(c, 0u);
 }
@@ -273,12 +299,16 @@ void hof_pick_ray(X86 *c) {
         fn_009feb50(c);
         return;
     }
-    const uint32_t w = rd32(size), x = rd32(point);
+    const uint32_t w = rd32(size), h = rd32(size + 4u), x = rd32(point), y = rd32(point + 4u);
     wrf32(size, scene_width());
+    wrf32(size + 4u, scene_height());
     wrf32(point, rdf32(point) + g_margin_x);
+    wrf32(point + 4u, rdf32(point + 4u) + g_margin_y);
     fn_009feb50(c);
     wr32(size, w);
+    wr32(size + 4u, h);
     wr32(point, x);
+    wr32(point + 4u, y);
 }
 
 /* 009feed0: world point -> screen (fastcall: ECX the point, EDX the matrix
@@ -292,12 +322,16 @@ void hof_world_to_screen(X86 *c) {
     if (!shift) {
         fn_009feed0(c);
     } else {
-        const uint32_t w = rd32(size);
+        const uint32_t w = rd32(size), h = rd32(size + 4u);
         wrf32(size, scene_width());
+        wrf32(size + 4u, scene_height());
         fn_009feed0(c);
         wr32(size, w);
-        if (out)
+        wr32(size + 4u, h);
+        if (out) {
             wrf32(out, rdf32(out) - g_margin_x);
+            wrf32(out + 4u, rdf32(out + 4u) - g_margin_y);
+        }
     }
     if (trace_scene() && out)
         fprintf(stderr, "[wide] label from %08x: size %.0f -> %.1f,%.1f%s\n", ret, in_w,
@@ -318,7 +352,7 @@ static const uint32_t size_sites[] = {
      * (00e3b160/00e3b17d, 00e4fab7/00e4fac6) cancel the origin and stay out. */
     0x0072794c, /* 007278e0: the cursor's texture size (00e43900) */
     0x0088e758, /* 0088e650: an offset added to absolute rects (00e439f0) */
-    0x00eef805, /* 00eef680: the caret's height (00e43b60, y; harmless) */
+    0x00eef805, /* 00eef680: the caret's height (00e43b60, y) */
     0x00e96e30, /* 00e96d20: a local y offset added to a clip corner (00e43ae0) */
     0x00e98ac3, /* 00e98a10: the mouse's distance into a text box (00e43ae0) */
     0x00ea4bd5, /* 00ea4b30: a local y offset added to a rect corner (00e43ae0) */
@@ -327,7 +361,8 @@ static const uint32_t size_sites[] = {
     0x00e9694a, 0x00e969b2, 0x00e97330, 0x00e992a1, 0x00e99761, 0x00e9a8f2,
     0x00ea4731, 0x00eee5f8, 0x00eee8e1,
     /* inverse: measured text sizes back to interface units (00e43b90 x,
-     * 00e43c40 int pairs; 00e43bc0 y entries are harmless while origin y is 0) */
+     * 00e43c40 int pairs; 00e43bc0 y: only on a screen taller than 4:3 does
+     * origin y move) */
     0x00eee617, /* eee370: a text width compared with its box */
     0x00ea7fe7, /* ea7fc0 ITextView::GetTextSize: the map's hover info box (007518e0) */
     0x00e4f25e, /* CForegroundTextString::GetTextSize */
@@ -340,7 +375,9 @@ void fn_00e43900(X86 *c);
 void fn_00e439f0(X86 *c);
 void fn_00e43ae0(X86 *c);
 void fn_00e43b30(X86 *c);
+void fn_00e43b60(X86 *c);
 void fn_00e43b90(X86 *c);
+void fn_00e43bc0(X86 *c);
 void fn_00e43bf0(X86 *c);
 void fn_00e43c40(X86 *c);
 
@@ -353,14 +390,16 @@ static int converts_size(X86 *c) {
 }
 
 static void call_without_origin(X86 *c, void (*original)(X86 *)) {
-    if (!(g_margin_x != 0.0f) || !converts_size(c)) {
+    if (!(g_margin_x != 0.0f || g_margin_y != 0.0f) || !converts_size(c)) {
         original(c);
         return;
     }
-    const uint32_t ox = rd32(ORIGIN_X);
+    const uint32_t ox = rd32(ORIGIN_X), oy = rd32(ORIGIN_Y);
     wrf32(ORIGIN_X, g_game_origin_x);
+    wrf32(ORIGIN_Y, g_game_origin_y);
     original(c);
     wr32(ORIGIN_X, ox);
+    wr32(ORIGIN_Y, oy);
 }
 
 /* 00e43900 / 00e439f0: a point in place (fastcall ECX), 00e43ae0: a point to
@@ -377,11 +416,19 @@ void hof_point_to_screen3(X86 *c) {
 void hof_x_to_screen(X86 *c) {
     call_without_origin(c, fn_00e43b30);
 }
+/* 00e43b60: y as an int (float arg, RET 4). */
+void hof_y_to_screen(X86 *c) {
+    call_without_origin(c, fn_00e43b60);
+}
 
 /* 00e43b90: an x back to interface units (float arg, RET 4, int in EAX);
  * 00e43bf0 / 00e43c40: a point back (ECX in, EDX out; floats / ints). */
 void hof_x_from_screen(X86 *c) {
     call_without_origin(c, fn_00e43b90);
+}
+/* 00e43bc0: a y back (float arg, RET 4, int in EAX). */
+void hof_y_from_screen(X86 *c) {
+    call_without_origin(c, fn_00e43bc0);
 }
 void hof_point_from_screen(X86 *c) {
     call_without_origin(c, fn_00e43bf0);

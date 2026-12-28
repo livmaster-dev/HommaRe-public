@@ -53,8 +53,11 @@ static bool build_swapchain(VulkanDevice &d, VulkanDevice::Chain &c, int width, 
     c.views.clear();
     c.images.clear();
     VkSurfaceCapabilitiesKHR caps;
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d.physical_, c.surface, &caps) != VK_SUCCESS)
+    if (const VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d.physical_, c.surface, &caps);
+        r != VK_SUCCESS) {
+        c.surface_lost = r == VK_ERROR_SURFACE_LOST_KHR;
         return false;
+    }
     uint32_t fn = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(d.physical_, c.surface, &fn, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(fn);
@@ -99,13 +102,25 @@ static bool build_swapchain(VulkanDevice &d, VulkanDevice::Chain &c, int width, 
     sci.clipped = VK_TRUE;
     sci.oldSwapchain = c.swapchain;
     VkSwapchainKHR fresh;
-    if (vkCreateSwapchainKHR(d.device_, &sci, nullptr, &fresh) != VK_SUCCESS)
+    if (const VkResult r = vkCreateSwapchainKHR(d.device_, &sci, nullptr, &fresh);
+        r != VK_SUCCESS) {
+        c.surface_lost = r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
         return false;
+    }
     if (c.swapchain)
         vkDestroySwapchainKHR(d.device_, c.swapchain, nullptr);
     c.swapchain = fresh;
     c.width = int(extent.width);
     c.height = int(extent.height);
+    // How often the swapchain is made, and the surface's transform: a chain
+    // made again every frame shows here (logged at 1, 2, 4, 8, ... times).
+    static uint64_t builds = 0;
+    ++builds;
+    if ((builds & (builds - 1)) == 0 || caps.currentTransform != c.transform)
+        fprintf(stderr, "gpu/vulkan: swapchain %ux%u made (%llu so far), surface transform 0x%x\n",
+                extent.width, extent.height, (unsigned long long)builds,
+                unsigned(caps.currentTransform));
+    c.transform = caps.currentTransform;
     uint32_t n = 0;
     vkGetSwapchainImagesKHR(d.device_, fresh, &n, nullptr);
     c.images.resize(n);
@@ -132,6 +147,55 @@ static bool build_swapchain(VulkanDevice &d, VulkanDevice::Chain &c, int width, 
         c.finished_semaphores.push_back(s);
     }
     c.needs_recreate = false;
+    return true;
+}
+
+// VK_SUBOPTIMAL_KHR that only says the surface is rotated against the
+// swapchain (Android, a landscape app on a portrait-native screen: reported
+// on every present since Android 10). The compositor rotates the picture; a
+// new swapchain made with the same identity transform would be just as
+// suboptimal, and making one each frame idled the queue each frame. A
+// changed size still counts (Android reports that as out of date as a rule).
+static bool rotated_only(const VulkanDevice::Chain &c) {
+#ifdef __ANDROID__
+    return c.transform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#else
+    (void)c;
+    return false;
+#endif
+}
+
+// The window's system surface went away and came back (Android destroys an
+// app's surface while it is in the background or another activity covers
+// it, and makes a new one when it returns): the swapchain and the
+// VkSurfaceKHR over the old one go, and a new pair is made over the window
+// as it is now. False while the window has no surface yet; the next acquire
+// tries again. The caller has made the queue idle (queue_idle), as for
+// build_swapchain.
+static bool rebuild_surface(VulkanDevice &d, VulkanDevice::Chain &c) {
+    for (VkImageView v : c.views)
+        vkDestroyImageView(d.device_, v, nullptr);
+    c.views.clear();
+    c.images.clear();
+    if (c.swapchain)
+        vkDestroySwapchainKHR(d.device_, c.swapchain, nullptr);
+    c.swapchain = VK_NULL_HANDLE;
+    if (c.surface)
+        vkDestroySurfaceKHR(d.instance_, c.surface, nullptr);
+    c.surface = VK_NULL_HANDLE;
+    c.surface_lost = true; // until a swapchain stands on a new surface
+    if (!SDL_Vulkan_CreateSurface(static_cast<SDL_Window *>(c.window), d.instance_, nullptr,
+                                  &c.surface)) {
+        c.surface = VK_NULL_HANDLE;
+        return false;
+    }
+    if (!build_swapchain(d, c, c.width, c.height)) {
+        c.surface_lost = true; // no swapchain: the next acquire starts over
+        return false;
+    }
+    c.surface_lost = false;
+    fprintf(stderr, "gpu/vulkan: the window's surface came back: swapchain %dx%d\n", c.width,
+            c.height);
     return true;
 }
 
@@ -194,16 +258,26 @@ Texture VulkanDevice::acquire(Swapchain s) {
     auto it = swapchains_.find(s.id);
     if (it == swapchains_.end() || failed_)
         return {};
-    if (it->second->needs_recreate) {
+    // A lost surface or an out-of-date swapchain is made again here, the
+    // queue idle first as for resize: the old images' last presents finish
+    // before they go. Both checks are made again once the lock is back, since
+    // a present may have marked the chain meanwhile.
+    if (it->second->surface_lost || it->second->needs_recreate) {
         lock.unlock();
-        queue_idle(); // as resize: the old images' last presents finish first
+        queue_idle();
         lock.lock();
         it = swapchains_.find(s.id);
-        if (it == swapchains_.end() ||
-            !build_swapchain(*this, *it->second, it->second->width, it->second->height))
+        if (it == swapchains_.end())
+            return {};
+        Chain &c = *it->second;
+        if (c.surface_lost && !rebuild_surface(*this, c))
+            return {};
+        if (c.needs_recreate && !build_swapchain(*this, c, c.width, c.height))
             return {};
     }
     Chain &c = *it->second;
+    if (!c.swapchain)
+        return {};
     VkSemaphore sem = c.acquire_semaphores[c.next_acquire % c.acquire_semaphores.size()];
     uint32_t index = 0;
     VkResult r =
@@ -212,9 +286,13 @@ Texture VulkanDevice::acquire(Swapchain s) {
         c.needs_recreate = true;
         return {};
     }
+    if (r == VK_ERROR_SURFACE_LOST_KHR) {
+        c.surface_lost = true;
+        return {};
+    }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
         return {};
-    if (r == VK_SUBOPTIMAL_KHR)
+    if (r == VK_SUBOPTIMAL_KHR && !rotated_only(c))
         c.needs_recreate = true;
     ++c.next_acquire;
     TextureDesc desc{c.width, c.height, format_of(c.format), UsageRenderTarget, 1};
@@ -269,6 +347,7 @@ void VulkanDevice::release_drawable(Swapchain s, Texture t) {
             VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
             VkFence fence;
             vkCreateFence(device_, &fci, nullptr, &fence);
+            drain_jobs();
             {
                 std::lock_guard lock(queue_mutex_);
                 vkQueueSubmit(queue_, 1, &si, fence);
@@ -316,6 +395,7 @@ void VulkanDevice::release_drawable(Swapchain s, Texture t) {
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &finished;
     bool submitted = false;
+    drain_jobs();
     {
         std::lock_guard lock(queue_mutex_);
         vkResetFences(device_, 1, &transfer_fence_);
@@ -377,11 +457,13 @@ void VulkanDevice::queue_present(Cmd &c) { // queue_mutex_ held; called by commi
     pi.pSwapchains = &sc;
     pi.pImageIndices = &c.present_image;
     VkResult r = vkQueuePresentKHR(queue_, &pi);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
         std::lock_guard lock(mutex_);
         auto it = swapchains_.find(c.present_swapchain);
-        if (it != swapchains_.end())
+        if (it != swapchains_.end() && (r != VK_SUBOPTIMAL_KHR || !rotated_only(*it->second))) {
             it->second->needs_recreate = true;
+            it->second->surface_lost |= r == VK_ERROR_SURFACE_LOST_KHR;
+        }
     }
     c.wait_semaphore = c.signal_semaphore = VK_NULL_HANDLE;
 }

@@ -87,6 +87,109 @@ void Presenter::show(const Canvas &c) {
     device->wait(cb);
 }
 
+namespace {
+// A layer's texture, made at its size and filled when its picture changed.
+bool layer_texture(gpu::Device *device, gpu::Format format, gpu::Texture &tex, int &tw, int &th,
+                   uint64_t &held, const LayerPicture &p) {
+    if (!p.px || p.w <= 0 || p.h <= 0)
+        return false;
+    if (!tex || tw != p.w || th != p.h) {
+        if (tex)
+            device->destroy(tex);
+        tex = device->create_texture({p.w, p.h, format, gpu::UsageSampled | gpu::UsageCpu, 1});
+        tw = p.w;
+        th = p.h;
+        held = 0;
+    }
+    if (!tex)
+        return false;
+    if (held != p.gen) {
+        device->upload(tex, {0, 0, p.w, p.h}, p.px, p.w * 4);
+        held = p.gen;
+    }
+    return true;
+}
+
+// The "compositor" quad (gpu/shaders.md): rect in drawable pixels, y down;
+// uv normalised; texels as they are, blended premultiplied.
+struct Quad {
+    float rect[4];
+    float uv[4];
+    float drawable[2];
+    uint32_t opaque, pad;
+};
+} // namespace
+
+bool Presenter::show_layers(const Canvas &c, const LayerFrame &f) {
+    if (!device || !chain || c.width() <= 0 || c.height() <= 0)
+        return false;
+    if (!texture || tex_w != c.width() || tex_h != c.height()) {
+        if (texture)
+            device->destroy(texture);
+        texture = device->create_texture(
+            {c.width(), c.height(), format, gpu::UsageSampled | gpu::UsageCpu, 1});
+        tex_w = c.width();
+        tex_h = c.height();
+        canvas_held = false;
+    }
+    if (!texture)
+        return false;
+    if (f.canvas_changed || !canvas_held)
+        device->upload(texture, {0, 0, c.width(), c.height()}, c.pixels(), c.width() * 4);
+    canvas_held = true;
+    const bool rows = layer_texture(device, format, rows_tex, rows_w, rows_h, rows_gen, f.rows);
+    const bool rule =
+        f.rule_shown && layer_texture(device, format, rule_tex, rule_w, rule_h, rule_gen, f.rule);
+    gpu::Texture drawable = device->acquire(chain);
+    if (!drawable)
+        return true;
+    gpu::TextureDesc d = device->describe(drawable);
+    const int cw = std::min(d.width, c.width()), ch = std::min(d.height, c.height());
+    gpu::CommandBuffer cb = device->begin();
+    device->blit(cb, texture, {0, 0, cw, ch}, drawable, 0, 0);
+    gpu::RenderState state;
+    state.color_format[0] = d.format;
+    state.color_count = 1;
+    state.blend_enabled = true;
+    state.src_rgb = state.src_alpha = gpu::Blend::One;
+    state.dst_rgb = state.dst_alpha = gpu::Blend::OneMinusSrcAlpha;
+    gpu::Pipeline pipeline = (rows || rule) ? device->render_pipeline("compositor", state) : gpu::Pipeline{};
+    if (pipeline) {
+        gpu::RenderPass pass;
+        pass.color_count = 1;
+        pass.color[0].texture = drawable;
+        pass.color[0].load = gpu::Load::Load;
+        pass.color[0].store = gpu::Store::Store;
+        device->begin_render_pass(cb, pass);
+        device->set_pipeline(cb, pipeline);
+        auto quad = [&](gpu::Texture t, int tw, int th, Rect at, int from) {
+            const int vis = std::min(at.h, th - from);
+            const int vw = std::min(at.w, tw);
+            if (vis <= 0 || vw <= 0)
+                return;
+            Quad q{{float(at.x), float(at.y), float(vw), float(vis)},
+                   {0, float(from) / float(th), float(vw) / float(tw), float(vis) / float(th)},
+                   {float(d.width), float(d.height)},
+                   0,
+                   0};
+            device->set_bytes(cb, gpu::Stage::Vertex, 0, &q, sizeof q);
+            device->set_bytes(cb, gpu::Stage::Fragment, 0, &q, sizeof q);
+            device->set_texture(cb, gpu::Stage::Fragment, 0, t);
+            device->set_sampler(cb, gpu::Stage::Fragment, 0, gpu::SamplerState{});
+            device->draw(cb, gpu::Primitive::TriangleStrip, 0, 4);
+        };
+        if (rows)
+            quad(rows_tex, rows_w, rows_h, f.window, f.offset);
+        if (rule)
+            quad(rule_tex, rule_w, rule_h, f.rule_at, 0);
+        device->end_render_pass(cb);
+    }
+    device->present(cb, chain, drawable, 0, nullptr);
+    device->commit(cb);
+    device->wait(cb);
+    return true;
+}
+
 void Presenter::close() {
     if (!device) {
         SDL_DestroyWindowSurface(window);
@@ -95,6 +198,14 @@ void Presenter::close() {
     if (texture)
         device->destroy(texture);
     texture = {};
+    for (gpu::Texture *t : {&rows_tex, &rule_tex}) {
+        if (*t)
+            device->destroy(*t);
+        *t = {};
+    }
+    rows_w = rows_h = rule_w = rule_h = 0;
+    rows_gen = rule_gen = 0;
+    canvas_held = false;
     if (chain)
         device->destroy(chain);
     chain = {};

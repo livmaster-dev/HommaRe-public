@@ -145,8 +145,9 @@ uint32_t ns_question_box(void);
  * the wheel. Game thread. */
 int homm5_skill_wheel_hero(Json *j);
 
-/* Whether native screens are on this run (the launcher's Menus, the env). */
-int ns_screens_on(void);
+/* Whether native screens are on this run (the launcher's Menus, the env); a
+ * foldable's opened screen may have the game's own for now all the same. */
+int ns_screens_chosen(void);
 
 /* The native view goes now, for a press that starts loading (a game, a
  * save, a mission): the game goes on drawing the screen while it loads, so

@@ -4,6 +4,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
+#include "../../host/gpu/dxt_astc.h"
 #include "../dx.h"
 #include "../d3d9_ffp.h"
 #include "../d3d9_glsl.h"
@@ -991,6 +992,77 @@ static void test_ps1_texture_matrix() {
     }
 }
 
+// The shadow receivers' comparison (soft_shadow_of): found in the program that has all three of its
+// steps, and only there; without soft_shadow the shader is the one it always was.
+static void test_soft_shadow() {
+    const std::vector<uint32_t> receiver = {
+        0xffff0101u, 0x42u, 0xb00f0000u, 0x42u, 0xb00f0001u, 0x40u, 0xb00f0002u,
+        0x05u, 0x82170000u, 0x90e40000u, 0xb0e40000u,                    // mul_x4_sat r0.xyz, v0, t0
+        0x40000002u, 0x82180000u, 0xb0e40001u, 0xb1aa0002u,              // + add_x4_sat r0.w, t1, -t2.z
+        0x05u, 0x82170001u, 0x90e40001u, 0xb0e40000u,                    // mul_x4_sat r1.xyz, v1, t0
+        0x40000002u, 0x80080000u, 0xa0e40004u, 0x80e40000u,              // + add r0.w, c4, r0
+        0x12u, 0x80070001u, 0xb0e40001u, 0x80e40001u, 0x80e40000u,       // lrp r1.xyz, t1, r1, r0
+        0x50u, 0x80070000u, 0x80ff0000u, 0x80e40000u, 0x80e40001u,       // cnd r0.xyz, r0.w, r0, r1
+        0x40000005u, 0x80080000u, 0xb0ff0000u, 0x90ff0000u, 0x0000ffffu}; // + mul r0.w, t0.w, v0.w
+    const auto changed = [&](size_t at, uint32_t token) {
+        std::vector<uint32_t> t = receiver;
+        t[at] = token;
+        return t;
+    };
+    // The difference as it is, some other use of an alpha; a choice by r1.w, which nothing compared.
+    const std::vector<uint32_t> unsaturated = changed(12, 0x80080000u), other_choice = changed(30, 0x80ff0001u);
+    for (const auto *tokens : {&receiver, &unsaturated, &other_choice}) {
+        std::vector<uint8_t> bytes(tokens->size() * 4);
+        memcpy(bytes.data(), tokens->data(), bytes.size());
+        const d9sh::Program &p = d9sh::program_for(bytes);
+        CHECK(p.ok && p.pixel && p.major == 1);
+        d9msl::SoftShadow found;
+        const bool is = d9msl::soft_shadow_of(p, &found);
+        CHECK(is == (tokens == &receiver));
+        CHECK(!is || (found.diff == 4 && found.bias == 6 && found.choice == 8 && found.constant == 4));
+        d9msl::PixelVariant plain, soft, wide, untested;
+        untested.no_alpha_test = true;
+        CHECK(plain.key() != untested.key());
+        std::string u, u0;
+        CHECK(d9glsl::pixel_source(p, untested, &u, &u0) && u.find("discard") == std::string::npos);
+        CHECK(d9glsl::pixel_source(p, plain, &u, &u0) && u.find("discard") != std::string::npos);
+        CHECK(d9msl::pixel_source(p, untested, &u, &u0) && u.find("discard_fragment") == std::string::npos);
+        CHECK(d9msl::pixel_source(p, plain, &u, &u0) && u.find("discard_fragment") != std::string::npos);
+        soft.soft_shadow = 1;
+        wide.soft_shadow = 2;
+        CHECK(plain.key() != soft.key() && soft.key() != wide.key());
+        std::string a, b, c, why;
+        CHECK(d9glsl::pixel_source(p, plain, &a, &why) && a.find("d9_soft_shadow") == std::string::npos);
+        CHECK(d9glsl::pixel_source(p, soft, &b, &why) && (b.find("d9_soft_shadow(tx1") != std::string::npos) == is);
+        CHECK(d9glsl::pixel_source(p, wide, &c, &why) && (b != c) == is && (a != b) == is);
+        // Metal's the same; WGSL takes the variant and draws as before.
+        std::string m0, m1, m2, w0, w1;
+        CHECK(d9msl::pixel_source(p, plain, &m0, &why) && m0.find("d9_soft_shadow") == std::string::npos);
+        CHECK(d9msl::pixel_source(p, soft, &m1, &why) && (m1.find("d9_soft_shadow(tx1") != std::string::npos) == is);
+        CHECK(d9msl::pixel_source(p, wide, &m2, &why) && (m1 != m2) == is && (m0 != m1) == is);
+        CHECK(d9wgsl::pixel_source(p, plain, &w0, &why) == d9wgsl::pixel_source(p, soft, &w1, &why) && w0 == w1);
+    }
+}
+
+// DXT blocks as ASTC (dxt_astc.h): the bytes that Apple's GPU decodes to the DXT colours, within 1.
+static void test_dxt_astc() {
+    const uint8_t four[8] = {0x34, 0xe2, 0x1f, 0x08, 0x1b, 0x2d, 0xb4, 0xe4};
+    const uint8_t three[8] = {0x1f, 0x08, 0x34, 0xe2, 0x18, 0x24, 0x91, 0x46};
+    const uint8_t alpha[16] = {0xff, 0xff, 0x8f, 0xfc, 0x04, 0xf8, 0x00, 0x30, // DXT3's, from none to full
+                               0x34, 0xe2, 0x1f, 0x08, 0x1b, 0x2d, 0xb4, 0xe4};
+    const uint8_t want[3][16] = {
+        {0x42, 0x00, 0x11, 0xce, 0x01, 0x8a, 0xfe, 0x4b, 0x01, 0x00, 0x00, 0x00, 0xc6, 0xc9, 0x27, 0x93},
+        {0x51, 0x00, 0x11, 0xce, 0x01, 0x8a, 0xfe, 0x4b, 0x01, 0x00, 0x00, 0x00, 0x40, 0x6a, 0x62, 0xc8},
+        {0x42, 0x84, 0xa1, 0x09, 0x60, 0x61, 0x05, 0xc2, 0x4a, 0xc0, 0x97, 0xe0, 0x5f, 0x39, 0x3f, 0xb7}};
+    uint8_t got[16];
+    dxt_astc::transcode(four, 8, 1, 1, 1, got);
+    CHECK(memcmp(got, want[0], 16) == 0);
+    dxt_astc::transcode(three, 8, 1, 1, 1, got);
+    CHECK(memcmp(got, want[1], 16) == 0);
+    dxt_astc::transcode(alpha, 16, 1, 1, 3, got);
+    CHECK(memcmp(got, want[2], 16) == 0);
+}
+
 static uint32_t target_pixel(uint32_t surface, uint32_t x, uint32_t y) {
     D9SurfaceInfo info;
     uint32_t v = 0;
@@ -1330,6 +1402,8 @@ int main(int argc, char **argv) {
     test_state_getters_and_readback(dev);
     test_ffp_programs();
     test_ps1_texture_matrix();
+    test_soft_shadow();
+    test_dxt_astc();
     test_ffp_device(dev);
     const uint32_t bound = make_volume(dev);
     const uint32_t bound_id = com_this(bound)->id;

@@ -64,6 +64,15 @@ double recomp_libm_pow(double x, double y);
 #define RECOMP_COLD_OUTLINE static inline
 #endif
 
+/* A symbol bound inside its own library: the translated code, position
+ * independent on Android, then addresses it directly instead of loading its
+ * address from the global offset table before every call. */
+#if defined(__ANDROID__)
+#define RECOMP_LOCAL __attribute__((visibility("hidden")))
+#else
+#define RECOMP_LOCAL
+#endif
+
 /* ---------------------------------------------------------------- memory */
 
 #ifndef GUEST_SIZE
@@ -80,14 +89,20 @@ double recomp_libm_pow(double x, double y);
 #endif
 
 extern uint8_t *g_mem;
-/* game.toml [translate] fixed_guest_base (macOS): the runtime maps the arena at
+/* game.toml [translate] fixed_guest_base (macOS, Android): the runtime maps the arena at
  * RECOMP_GUEST_FIXED_BASE, and the translated code - compiled with that define,
  * the runtime without it - addresses guest memory from the constant. Through
  * the pointer, every access reloaded g_mem first: a store through it may alias
  * the pointer itself, so the compiler cannot keep it in a register. */
 /* 1 TiB: macOS ignores a mapping hint below its own anonymous-mapping region
  * (0x7000000000 on arm64) and grants this one, far above anything it places. */
+#if defined(__ANDROID__)
+/* 128 GiB: Android on arm64 with 4 KiB pages has 39-bit addresses (512 GiB);
+ * its libraries, heaps and stacks sit at the top and ART's heap below 4 GiB. */
+#define RECOMP_FIXED_GUEST_ADDRESS 0x2000000000ull
+#else
 #define RECOMP_FIXED_GUEST_ADDRESS 0x10000000000ull
+#endif
 /* Native replacements compiled with the translation keep the pointer: some
  * test it for an arena that is not mapped yet (RECOMP_NO_FIXED_BASE). */
 #if defined(RECOMP_GUEST_FIXED_BASE) && RECOMP_GUEST_FIXED_BASE && !defined(RECOMP_NO_FIXED_BASE)
@@ -596,6 +611,24 @@ static inline float xmm_f32(const X86 *c, int reg) {
 static inline void xmm_set_f32(X86 *c, int reg, float v) {
     memcpy(&c->xmm[reg][0], &v, 4);
 }
+/* The same on a register's copy in locals (tools/recomp/translate.py
+ * cache_xmm, game.toml [translate] xmm_cache). */
+RECOMP_HOT_INLINE double xmmv_f64(const uint32_t x[4]) {
+    double v;
+    memcpy(&v, x, 8);
+    return v;
+}
+RECOMP_HOT_INLINE void xmmv_set_f64(uint32_t x[4], double v) {
+    memcpy(x, &v, 8);
+}
+RECOMP_HOT_INLINE float xmmv_f32(const uint32_t x[4]) {
+    float v;
+    memcpy(&v, x, 4);
+    return v;
+}
+RECOMP_HOT_INLINE void xmmv_set_f32(uint32_t x[4], float v) {
+    memcpy(x, &v, 4);
+}
 /* One dword lane as the float it holds and back, for the packed single forms
  * (ADDPS, CVTDQ2PS...), which the translator spells lane by lane. */
 static inline float lane_f32(uint32_t bits) {
@@ -776,7 +809,7 @@ extern void (*const recomp_base_ptrs[])(X86 *c);
  * instead of trusting an environment variable read after the build. */
 extern void (*const recomp_raw_ptrs[])(X86 *c);
 extern RecompHookFn recomp_hook_ptrs[];
-extern uint8_t recomp_hooked[];
+extern RECOMP_LOCAL uint8_t recomp_hooked[];
 
 uint32_t recomp_override_count(void);
 uint64_t recomp_override_hash(void);
@@ -1902,6 +1935,45 @@ static inline int32_t fistt_i32(X86 *c) {
 }
 static inline int64_t fistt_i64(X86 *c) {
     return fistt_any(c, -9223372036854775808.0, 9223372036854774784.0, INT64_MIN);
+}
+
+/* The same stores for the translator's x87 runs (game.toml x87_cache), where
+ * ST(0) is a local rather than the context's register: its value, whether it
+ * holds FILD's exact integer, and that integer. The results are fist_* and
+ * fistt_*'s for the same register. */
+static inline int16_t fist_i16_v(X86 *c, double v, unsigned exact, int64_t bits) {
+    if (exact && bits >= INT16_MIN && bits <= INT16_MAX)
+        return (int16_t)bits;
+    return fto_i16(c, v);
+}
+static inline int32_t fist_i32_v(X86 *c, double v, unsigned exact, int64_t bits) {
+    if (exact && bits >= INT32_MIN && bits <= INT32_MAX)
+        return (int32_t)bits;
+    return fto_i32(c, v);
+}
+static inline int64_t fist_i64_v(X86 *c, double v, unsigned exact, int64_t bits) {
+    if (exact)
+        return bits;
+    return fto_i64(c, v);
+}
+static inline int64_t fistt_any_v(X86 *c, double v, unsigned exact, int64_t bits, double lo, double hi,
+                                  int64_t indefinite) {
+    if (exact && (double)bits >= lo && (double)bits <= hi)
+        return bits;
+    double t = trunc(v);
+    if (t >= lo && t <= hi)
+        return (int64_t)t;
+    c->fpu_sw |= 0x0001u;
+    return indefinite;
+}
+static inline int16_t fistt_i16_v(X86 *c, double v, unsigned exact, int64_t bits) {
+    return (int16_t)fistt_any_v(c, v, exact, bits, -32768.0, 32767.0, INT16_MIN);
+}
+static inline int32_t fistt_i32_v(X86 *c, double v, unsigned exact, int64_t bits) {
+    return (int32_t)fistt_any_v(c, v, exact, bits, -2147483648.0, 2147483647.0, INT32_MIN);
+}
+static inline int64_t fistt_i64_v(X86 *c, double v, unsigned exact, int64_t bits) {
+    return fistt_any_v(c, v, exact, bits, -9223372036854775808.0, 9223372036854774784.0, INT64_MIN);
 }
 
 /* FPREM / FPREM1.

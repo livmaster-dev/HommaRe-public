@@ -41,6 +41,13 @@ enum class Tex {
     Track,
     CheckOff,
     CheckOn,
+    // The pieces the game's own menus are made of (native-screens/GameKit.swift),
+    // for a window about as wide as tall (view.cpp, Look::square); optional.
+    Sheet,      // ChangeProfile's parchment sheet, its slate middle
+    GoldButton, // a screen's main action
+    GoldButtonPushed,
+    Field, // the options' combo box: a dark field, a brown rim
+    Frame, // a quest name's frame: round a picture
     Count
 };
 

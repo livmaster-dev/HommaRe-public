@@ -1,5 +1,49 @@
 # Changelog
 
+## Metal: softer shadows, no needless discard, targets keep their picture
+
+- `host.display/shadows` on Metal as on Vulkan: 1 weighs the shadow
+  receivers' comparison over the 3x3 texels around, 2 also draws the game's
+  shadow map at twice its size at least (one supersampled that far already
+  stays as it is), with a depth buffer that fits it. The Mac launcher has the
+  *Shadows* row; the default is still the game's own.
+  `RECOMP_D3D9_SHADOWS` 0..3 overrides it.
+- A draw without an alpha test gets a pixel shader without
+  `discard_fragment`, so the GPU need not shade what a nearer surface covers.
+  `RECOMP_AB_SWITCHES=opaque` compares it with the old way.
+- A colour target made again because the window's size changed the render
+  scale takes its picture along: one the game redraws rarely, like Heroes V's
+  map of the shadows of what stands still, no longer comes back empty.
+- The pipeline archive is written anew when a warm-up meets pipelines it has
+  not: Metal cannot write one that was read from a file and then added to, so
+  the file stayed as the first run left it (issue #72).
+- An unchanged frame is presented again only when something over it changed
+  (issue #62), and on Vulkan once a refresh at most.
+
+## The Android launcher on a phone held sideways
+
+- `Look::phone` (`launcher/linux/layout.h`): a window 560 or more points wide
+  and 300 to 560 tall gets a layout of its own, at its own points, instead of
+  the desktop's picture shrunk to 54-58 %: the header over the games' list,
+  the selected game's panel beside them, made of the square layout's parts.
+  Play is 56 points tall, every other button a finger's; clear of the
+  camera's cutout. Settings, GOG.com, the progress and notices follow
+  (`Look::panels()`): Done in the settings' head, a row's name beside its
+  choices, an install's steps side by side, the legal line and the version
+  in the *Game* section.
+- What the launcher keeps clear of on Android is the camera's cutout and the
+  system bars that show (`RecompActivity.launcherInsets`), not SDL's safe
+  area, which counts the edges' gestures too; so on the square one as well.
+- Without the game's textures (the first run) it is the same layout, flat.
+- Chinese on Android: the system's Noto Sans CJK is the variable CFF2 one,
+  which stb_truetype cannot read, so characters no face of the kit's has are
+  drawn by Android's own text (`set_system_glyphs`,
+  `RecompActivity.launcherGlyph`).
+- The settings say when they count ("the next time a game starts"), not in
+  the *Language* section, which counts at once; Export and Import beside each
+  other; the main button is as wide as its words need. On Android a game not
+  installed names the GOG.com download first.
+
 ## Saves kept in step with a synced folder (iCloud Drive)
 
 - `host/cloud_saves.h`: when `RECOMP_CLOUD_SAVES_DIR` names a folder, the
@@ -146,6 +190,296 @@
   change: a log line and a display generation each frame. On a foldable
   iPhone (the Duo, a camera in a corner) that was 600 MB of log in two
   minutes and a busy CPU at the main menu.
+
+## Android and Chromebooks
+
+- `--target android` builds for `x86_64` and `arm64-v8a`, one CMake tree per
+  ABI (`build/android-native/<abi>`, the stub in `build/android-stub/<abi>`);
+  the expansions ride in the APK as `libgame.<id>.so` beside `libmain.so`.
+  NDK r29 (`#embed`).
+- The native launcher (`host/launcher/linux/`) runs on Android: the installer
+  and the game folder come through the system picker, and innoextract reads
+  the installer through its descriptors, without copying the `.bin`.
+- The device form is chosen at run time: desktop (ChromeOS, Android's desktop
+  windowing, keyboard and mouse at start) or touch; `RECOMP_DEVICE_FORM`
+  overrides it. Each form has its own ui-mods folder.
+- Vulkan: the instance takes `VK_KHR_android_surface`; a surface Android takes
+  away (the app in the background, another activity over it) is made again on
+  the next acquire, the queue made idle outside the device lock as for an
+  out-of-date swapchain.
+- `RECOMP_VULKAN_BC=0` decodes DXT on the CPU and `RECOMP_VULKAN_VFETCH=0`
+  skins on the CPU on any device, as on GPUs without them; the DXT decode
+  keeps the upload's row pitch.
+- A phone or tablet plays on the whole screen: the system's bars hidden (and
+  hidden again on every return), the window kept fullscreen whatever display
+  mode the game asks for, the game drawn at the screen's size from its first
+  start (`[ios] cfg_defaults` apply there too) and held in landscape on a large
+  screen (`appCategory` game, which Android 16 still locks). The launcher is
+  drawn at the display's density.
+- A foldable's inner screen is filled in either position. Android cuts the
+  window of an app that asks for landscape down to a square when such a screen
+  is held with its longer side up (2076x2152 → 2076x2075, a black strip above
+  and below), so on a near-square screen (up to 6:5) no orientation is asked
+  for, on every fold and unfold again, and `host_upright_screen` keeps the
+  host from taking it for a phone held upright: the game gets the screen as
+  it is and the presenter fills it. Phones and tablets stay as they were.
+- Install from GOG.com on Android, as the SwiftUI launcher does: the player
+  signs in on GOG's own page (a web view), the account's games are
+  downloaded from GOG Galaxy's CDN in the language picked, each chunk checked
+  by GOG's MD5 and each file by the manifest's SHA-256, and an interrupted
+  download resumes (its .recomp-install.json is the SwiftUI launcher's
+  format). The core is the native launcher's (`host/launcher/linux/gog.*`);
+  HTTPS, the sign-in's Keystore-encrypted store and the page are
+  RecompActivity's. The native launcher's installs and downloads hold the
+  app's foreground service, so they go on with the screen off.
+- The phone interface on Android: a phone-class device (one of its screens
+  narrower than 600 points, a foldable's closed one too: RecompActivity
+  hands it over as RECOMP_ANDROID_PHONE) plays in the phone form when its
+  window is narrow, as an iPhone does, with PhoneUI among the touch form's
+  interface mods and host.ui/phone_interface as on iOS. The host's phone
+  thresholds, the picture's size in points and the cutout margin count
+  Android's window pixels as points by the display's density. Phones keep
+  to landscape unless game.toml lets the game play upright ([ios] portrait).
+- The native launcher's Settings: on a phone or tablet, touch-friendly battle
+  and the phone interface; in the flat look (no game's textures yet, or a
+  narrow window) a settings page of its own, with the language.
+- The native launcher takes a string's `.android` variant on Android, as its
+  `.linux` one elsewhere: the hint for a missing game there is the installer
+  one, without the GOG.com download only the Apple launcher has.
+- A game's native screens (`native/native_screens.c`) are drawn on Android
+  too, in Jetpack Compose, when the game's repository has
+  `native-screens/android`: build.py adds the Compose compiler plugin and BOM
+  (compileSdk 37), `platform_ui_native_screen` hands RecompActivity the
+  document and the game's command function, and RecompActivity calls
+  `dev.recompkit.screens.NativeScreens` by name; the screens it has no view
+  for stay the game's (`RECOMP_NATIVE_SCREENS_SKIP`).
+- Release APKs: `tools/build_app.py --target android --android-release`
+  assembles the release variant (nothing shrunk), signed with the key
+  `RECOMP_ANDROID_KEYSTORE` names (`RECOMP_ANDROID_KEYSTORE_PASSWORD`,
+  `RECOMP_ANDROID_KEY_ALIAS`, `RECOMP_ANDROID_KEY_PASSWORD`), unsigned
+  without one. Every APK carries the build's git describe as its versionName
+  and a versionCode that grows with it (a release tag's number times 1000
+  plus the commits since). Its resources keep their names, which
+  tools/check_bundle.py goes by.
+- Vulkan: a render target taller than the back buffer the scale was chosen
+  for is not supersampled past the drawable's height, as on Metal. Heroes V
+  makes a 640x480 device first and the screen's a few frames later: on a
+  3000x1920 tablet the targets were 4x, 12000x7680, and an Adreno 735
+  crashed at the first frame's end. The capped targets are logged.
+- Vulkan: a driver that crashes compiling a pipeline (an Adreno 735's
+  shader compiler, libllvm-qgl, on the first real frame) leaves the
+  pipeline's two shaders in `<logs>/gpu-pipeline-crash.txt`, written from
+  the fault handler (`os_set_fault_note`); when that pipeline fetched its
+  own vertices, the next runs turn the vertex fetch off on that device and
+  the GPU skinning draws on the CPU. `RECOMP_VULKAN_CRASH_PIPELINE=N` faults
+  on the Nth such pipeline, to see both on a driver that does not crash.
+- A fault also prints the host's place (pc, library and offset, the
+  address touched); on Android the system's crash reporter then takes over
+  (debuggerd's handler, saved when ours went in), so a tombstone with the
+  native stack goes with the run instead of a plain exit.
+- The control panel on Android (`platform_ui_control_panel`): the host
+  works out the cells, their grid and their place as iOS does (the same
+  measures, in dp, clear of the game's interface) and hands them to
+  RecompActivity, whose ControlPanelView draws the game's frame and buttons
+  from touch-ui/camera-panel/ (now staged with the APK's resources), folds
+  into its arrow, shows a command's name and keys on a hold and lets it be
+  dragged to another's place (order and folding kept per device). A press
+  comes back through the host that showed it (a game module's included) and
+  is pressed on its next turn. The native launcher's Settings gain Command
+  buttons (`host.touch/hotkeys`) and Touch: Cursor or Native
+  (`host.touch/native`), as the SwiftUI launcher's; the touch form's
+  interface mods take NativeTouchUI. `RECOMP_TRACE_KEYS` also prints what
+  the guest is handed of each key.
+- Logs on Android: the host's stdout and stderr go to a file as well as
+  logcat (`<the app's files>/Logs/host-<start>.log`, the newest ten runs;
+  past 32 MB a run keeps its start and its last part), written by the
+  descriptors themselves, so what a crash prints on its way out is in it.
+  How the runs before ended (Android 11 and later: a native crash's
+  tombstone, an ANR's traces) and a Java exception are kept beside them. The
+  launcher's Settings (Logs, Send…) and the app icon's long-press shortcut
+  (Send logs, which needs neither the game nor SDL) zip the newest three
+  runs with the device's details and hand them to the share sheet.
+- Back on Android (the gesture, the button, a key) is a native screen's own
+  Back while one is up, else the game's and the launcher's Escape; Escape on
+  a keyboard goes to a native screen too. Android 16 used to put the whole
+  game in the background on Back, and a key Back reached the game as AC_BACK.
+  `RECOMP_TRACE_KEYS` prints the key events the host gets.
+- Android saves the game's settings going to the background, as iOS does
+  (`recomp_app_background`): RecompActivity.onPause asks the running game's
+  host (`setPauseSave`, `nativePauseSave`) and waits for its next frame
+  before SDL hears of the pause, since SDL's pause blocks the game's thread
+  inside the event pump that delivers it.
+- Vulkan on Android draws the 3D smaller and upscales it with Snapdragon
+  Game Super Resolution 1 (`third_party/sgsr`, BSD-3), as Metal does with
+  MetalFX: the screen-sized targets take `mods_render_fraction` of the
+  screen's rows, and at the scene's end one full-screen pass draws them into
+  a full-size image that takes the back buffer's place until it is
+  presented, so the interface after it is drawn at full size.
+  `RECOMP_VULKAN_UPSCALE=0` turns it off. The setting
+  `host.display/render_quality` (Auto, Native, Quality, Balanced,
+  Performance) is in the native launcher's Settings; Auto draws about 1200
+  rows, as on iOS.
+- The native launcher's Settings on Android export the saves and the
+  profiles' settings to a .zip the player places with the system's picker,
+  and import one back; a file an import replaces is kept in `Saves
+  replaced/<date>`. Only `.sav` and `.cfg` under `profile/` and `profiles/`
+  are taken. The launcher is drawn again for ten seconds after the app comes
+  back, so it is not left black when its surface returns late.
+- An Android app icon: build.py makes the launcher icon (each density and an
+  adaptive one) from the game's icon.
+- The touch form's interface mods take MobileOptions on Android too: the
+  game's Options screen does not offer resolutions a phone cannot have.
+- The Android control panel on a larger screen (a tablet, an opened
+  foldable) is placed as iOS's now is: at the left right above the game's
+  bottom-left corner window, its buttons the size of the game's round ones
+  (the document's "button", sent on to ControlPanelView).
+  On a screen taller than 4:3 Hammers of Fate's interface reached the
+  panel measured in 768 rows from the top (native/phone_hud.c
+  picture_rows_k), so its bottom windows (the minimap, the dial) fell off
+  the picture and the panel did not see them.
+- The native screens' own words in Czech, Hungarian, Italian, Spanish and
+  Simplified Chinese on Android too (ScreenWords.kt made from
+  ScreenWords.swift).
+- The skill wheel on Android too (native-screens/android/.../SkillWheel.kt,
+  SkillWheel.swift in Compose: the same tables, layout and hero marks; the
+  wheel one canvas with one set of gestures, so a pinch that starts on an
+  icon still zooms). The command panel leaves it out only where no native
+  view draws it (Linux and Windows), instead of a button that does nothing.
+- The launcher's dialogs (settings, GOG) taller than the window scroll
+  instead of shrinking to fit its height: in a phone held sideways the
+  settings were a narrow strip of small type. They shrink at most a tenth
+  to spare a scroll, never below what the width allows.
+- The launcher's Play says it was pressed: the frame that hands over to the
+  game shows the button pressed and, over the screen dimmed, "Starting
+  <game>…" (a new text in all ten languages); the launcher shows it before
+  it lets the game start, which takes a few seconds to draw its first
+  frame. Before, a tap went straight to the game, the press never drawn,
+  and the launcher stood still meanwhile as if nothing had happened. Any
+  button let go of stays drawn pressed for 160 ms: a tap's press and
+  release come in one batch of events, before a frame could show them.
+- The launcher in a window about as wide as tall (0.85 to 1.2 wide a height,
+  the shorter side 480 points or more: a foldable's opened screen) has a
+  layout of its own, at the window's own points, drawn as the game's menus
+  are on such a screen: the game's picture behind and its logo at the top,
+  as in the other layouts; the ChangeProfile parchment sheet's frame
+  round the grey slate (a gradient, a grain tile and a vignette, made in
+  code once per panel size), the khaki and gold buttons, the options' dark field, the
+  quest name's frame round the splash (five more textures read from the
+  install, optional; the skin's bake is redone once). The games are three
+  cards: the selected one lit from above, its title in gold, the others
+  dimmed (no ring round it). The
+  panel under them has Play and the folder buttons, all 56 points tall.
+  Whatever is on a sheet, a button of any size, the dialogs' close cross,
+  Done, keeps the same 8 points from the inside of its frame (they sat on
+  it before). Settings has sections (Graphics, Touch, Game,
+  Language), each row a name over a segmented choice 44 points tall; GOG
+  in two columns; an install's progress with a thick bar and its steps.
+  What is shown is centred with room over and under it, no wider than 680
+  points, the dialogs 640 and as tall as their tallest content (60 % of
+  the window at least), clear of the camera's cutout (the window's safe
+  area). Laid out before at no less than 1200 x 760 and scaled down (or as
+  a phone's column), it came out in small print, the dialogs smaller
+  still. Phones, tablets, desktop windows and 21:9 are drawn as before,
+  pixel for pixel. The window's shape decides, never the device.
+- The launcher with the game's look about four times faster a frame (on a
+  Mac at an opened foldable's 2076x2075: 54 to 15 ms the main screen, 111 to
+  25 ms the settings), each frame byte for byte the same: a picture drawn at
+  another size than its own is filtered once at that size and copied from
+  then on (the art, the scroll, the parchments, the settings page), and a
+  shadow is not drawn where the opaque shape laid over it right after hides
+  it (Ui::cast keeps, per row, the run its shape covers).
+- RECOMP_FPS_LOG writes its numbers with the performance overlay off too (a
+  player's build has none). RECOMP_TRACE_D3D9_SETUP=1 logs the modes, the
+  display size, the window's client size and the device parameters a game
+  asks for and gets: how it came to the size it draws at.
+- Android: the skill wheel's own buttons in the level-up window and the hero
+  screen (SkillWheelUI in ui_mods and touch_ui_mods of all three games), and
+  the battle's action cursor (the sword's side, the whole or broken arrow)
+  beside the damage hint on a phone or tablet as on iOS (native/touch.c; a
+  Chromebook's window keeps the system cursor).
+- The launcher's canvas draws its fills, rounded boxes, shadows and
+  pictures pixel for pixel as before, a row at a time: a fill no longer
+  goes pixel by pixel through the clip, an outline no longer walks the
+  inside of its box, a picture at its own size is copied without the
+  filtering weights (byte for byte the same picture, about 3x faster). The
+  frames drawn for ten seconds after coming back to the foreground are four
+  a second, not twenty: each one is drawn on the CPU, and a phone's touches
+  waited behind them.
+- A touch device's game draws at the screen's size in the player's own
+  profile too: the screen's `gfx_resolution` goes in each
+  `Documents/My Games/.../Profiles/<player>/user*.cfg` as in the install's
+  default profile. A resolution saved there on a foldable's other screen is
+  not among the modes this one offers; the game fell back to 1024x768 and
+  saved that for good (a Pixel Fold's opened screen showed a 4:3 picture,
+  soft, between wide bars). RECOMP_LAUNCHER_FRAME_LOG=1 logs each launcher
+  frame's draw and show times.
+- The launcher's canvas (`launcher_core`) is built at -O2, not -O1: its
+  per-pixel loops are vectorized only there (the settings 60 to 25 ms a frame
+  on a Mac at 2076x2075, the same pixels; a Pixel Fold drew them in 90 ms).
+- Vulkan on Android: a VK_SUBOPTIMAL_KHR that only says the surface is
+  rotated against the swapchain (a landscape app on a portrait-native screen,
+  reported on every present) no longer makes the swapchain again; the
+  compositor rotates the picture as before. Each new swapchain is logged with
+  the surface's transform (at 1, 2, 4, 8, ... of them).
+- The launcher on a touch screen: a finger's drag scrolls the page pixel for
+  pixel (it moved in whole wheel lines, about 100 pixels a step). Under a
+  dialog (settings, GOG, an install) the screen and its dim are drawn once
+  and copied while nothing changes them (View::changed: an action, a key,
+  the model's news): the settings scroll in 8.5 ms a frame instead of 25 on
+  a Mac at 2076x2075, the same pixels.
+- The launcher's canvas draws a large picture pixel for pixel on a few
+  cores (Canvas::parallel_rows: the dialog's page and its shadow, each band
+  of rows on one thread, the same pixels): the settings scroll in 5.6 ms a
+  frame on that Mac.
+- Vulkan: an upload of 1 MB or more takes its staging buffer from a few kept
+  once their copies retired instead of a fresh allocation each time (the
+  launcher uploads its whole canvas, ~17 MB on a phone, every frame).
+- Android: the app is profileable from the shell (`<profileable
+  android:shell="true"/>`), so simpleperf can sample a release build over
+  adb.
+- The launcher's square settings scroll as GPU layers where a device
+  presents the launcher: the frame without the rows is drawn when it changes
+  (a press, a key, the model's news), the rows once per state into a picture
+  of their own (drawn over black and over white, coverage from the two),
+  and each frame the GPU shows the frame and the rows' window at the scroll
+  (`compositor` quads, premultiplied; Presenter::show_layers). A scroll's
+  frame costs the CPU 0.08 ms instead of 13 on a Mac at 2076x2075, within 2
+  levels of the CPU's own frame. Rows scroll by whole pixels in both;
+  nothing is hovered while a finger scrolls; RECOMP_LAUNCHER_LAYERS=0 turns
+  the layers off. A canvas resized to its own size keeps its pixels.
+- D3D9 page protection, RECOMP_D3D9_PREWRITE_PIN=1 (off by default): a
+  prewrite hint's pages stay writable, neither closed at Present nor by a
+  reclose. On a Pixel Fold it removed ~250 mprotects a frame (~1.8 ms) but
+  every draw then compared the open pages: the sync grew from ~2 to 7-9 ms
+  a frame in a battle, so it stays a switch.
+- Android native screens keep their panels clear of the camera's cutout and
+  the screen's rounded corners (ScreenRoot pads by the display cutout and 0.3
+  of each corner's radius, followed as the window changes; not the system's
+  gesture edges), as SwiftUI's safe area keeps them on iOS.
+- RECOMP_FPS_LOG on Vulkan also counts, every 5 seconds, the frames split at
+  scene_end (interface at full size), drawn whole at the render quality's
+  share (interface too: no scene_end came) and drawn at full size.
+- Vulkan split frame with the game's antialiasing on (gfx_fsaa): a
+  multisampled back buffer was never split, so the whole frame, interface
+  and text too, was drawn at the render quality's share and upscaled (soft
+  text on a Pixel Fold in performance mode). Its 3D is resolved at the end of
+  each pass, so it splits like any other; the interface draws single-sampled
+  at full size. Metal never excluded it.
+- PGO on Android: `tools/build_app.py --target android --pgo generate`
+  instruments the base game's translation and links the profile runtime into
+  libmain.so; the host names the profile `<files>/pgo/base-<pid>.profraw` and
+  writes it as the app goes to the background and every 30 seconds (an app
+  the system closes never exits cleanly). `--pgo <merged>.profdata` builds
+  with it.
+- `RECOMP_PGO_SKIP` (CMake cache, file names) leaves sources uninstrumented:
+  the base game's chunk_323.c never finished its instrumented -O2 compile
+  with the NDK's clang 21 (still in one function pass after 1.5 hours).
+- Android: a performance hint session (ADPF) for the game thread. Each
+  Present reports the thread's CPU time for the frame against the frame
+  limit's budget, so the system places and clocks it to meet it (a Pixel
+  Fold kept it 60% of the time on its middle cores). `RECOMP_ADPF=0` leaves
+  it out; `RECOMP_GAME_CORES=fast` (test only) pins it to the cores of the
+  highest capacity.
 
 ## Guest threads get the stack they ask for
 

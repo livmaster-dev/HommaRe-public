@@ -5,7 +5,12 @@
 #include "../../../platform/os.h"
 #include "../../controls/json.h"
 #include "game_config.h"
+#include "gog.h"
 #include "l10n.h"
+#ifdef __ANDROID__
+#include "android_files.h"
+#include "../launcher_sdl.h"
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -14,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 namespace launcher::native {
 
@@ -30,6 +36,18 @@ const char *const kEnergySaver = "host.display/energy_saver";
 const char *const kIdleFrames = "host.display/idle_frames";
 const char *const kUiBounds = "homm5.wide/ui_bounds";
 const char *const kGpuSkin = "homm5.perf/gpu_skin";
+const char *const kBattleCells = "host.touch/battle_cells";
+const char *const kPhoneInterface = "host.ui/phone_interface";
+const char *const kNativeMenus = "host.ui/native_menus";
+// The control panel's commands beside the camera (1, the default) or not, and
+// native touch (1: a finger's gestures go to the game at their point; 0, the
+// default: the cursor the fingers move), as the SwiftUI launcher stores them.
+const char *const kCommandPanel = "host.touch/hotkeys";
+// The 3D's share of the screen's rows on a touch device (0 automatic, 1
+// native, 2 0.75, 3 0.6, 4 0.5; mods/display_settings.cpp), upscaled.
+const char *const kRenderQuality = "host.display/render_quality";
+const char *const kShadows = "host.display/shadows";
+const char *const kNativeTouch = "host.touch/native";
 
 // The startup videos (video/intro.xml, and intro_a1.xml for the expansions)
 // are lists the game plays in turn. An empty list in the profile, which
@@ -115,10 +133,16 @@ std::shared_ptr<const Skin> skin_for(const std::map<std::string, Found> &found,
     std::stable_sort(ranked.begin(), ranked.end(),
                      [](const auto &a, const auto &b) { return a.first < b.first; });
     std::string cache;
+#ifdef __ANDROID__
+    // The app's own cache folder: Android has no XDG one.
+    if (const char *app = SDL_GetAndroidCachePath())
+        cache = app;
+#else
     if (const std::string xdg = env("XDG_CACHE_HOME"); !xdg.empty())
         cache = xdg;
     else if (const std::string home = env("HOME"); !home.empty())
         cache = home + "/.cache";
+#endif
     if (!cache.empty())
         cache += std::string("/") + RECOMP_APP_NAME + "/LauncherSkin";
     for (const auto &r : ranked) {
@@ -187,6 +211,21 @@ Model::Model(Config config, const std::string &modules, const std::string &known
     ui_bounds_ = setting(kUiBounds, 0);
     gpu_skin_ = setting(kGpuSkin, 0) != 2;
     skip_intro_ = intro_skipped();
+#ifdef __ANDROID__
+    // A phone or tablet, as the host decides it (platform_ui_touch_device):
+    // RECOMP_DEVICE_FORM, else what RecompActivity found.
+    if (const std::string form = env("RECOMP_DEVICE_FORM"); !form.empty())
+        touch_ = form != "desktop";
+    else
+        touch_ = env("RECOMP_ANDROID_DESKTOP") != "1";
+#endif
+    battle_cells_ = setting(kBattleCells, 1) != 0;
+    phone_interface_ = setting(kPhoneInterface, 1);
+    native_menus_ = setting(kNativeMenus, 2) == 1;
+    command_panel_ = setting(kCommandPanel, 1) != 0;
+    render_quality_ = std::clamp(int(setting(kRenderQuality, 0)), 0, 4);
+    shadows_ = std::clamp(int(setting(kShadows, 0)), 0, 2);
+    native_touch_ = setting(kNativeTouch, 0) != 0;
     // RECOMP_LAUNCHER_PICK=<game id>: an unattended run's choice.
     const std::string picked = env("RECOMP_LAUNCHER_PICK");
     const std::string last = picked.empty() ? last_game_ : picked;
@@ -199,9 +238,18 @@ Model::Model(Config config, const std::string &modules, const std::string &known
         selected_id_ = with([&](const GameSpec &g) { return g.module == this_module_; });
     if (selected_id_.empty() && !config_.games.empty())
         selected_id_ = config_.games.front().id;
+    gogcom::platform_init();
+    if (gogcom::available()) {
+        gog_account_ = gogcom::account();
+        std::shared_ptr<Shared> shared = shared_;
+        gogcom::on_code = [shared](const std::string &code) {
+            post(shared, [code](Model &m) { m.gog_signed_in(code); });
+        };
+    }
 }
 
 Model::~Model() {
+    gogcom::on_code = nullptr;
     cancel_->store(true);
     gog::stop_running();
     for (Worker &w : workers_)
@@ -355,6 +403,12 @@ std::string Model::import_base() {
     // Test runs keep their installs away from the player's own folder.
     if (const std::string dir = env("RECOMP_LAUNCHER_GAMES_DIR"); !dir.empty())
         return dir;
+#ifdef __ANDROID__
+    // The app's external files folder, where `adb push` and a computer over
+    // USB reach too (Android/data/<package>/files/Games).
+    const std::string data = android::data_dir();
+    return data.empty() ? "" : data + "/Games";
+#endif
     char buf[4096];
     if (os_user_data_dir(RECOMP_APP_NAME, buf, sizeof buf) != 0)
         return "";
@@ -389,6 +443,15 @@ std::vector<std::string> Model::candidate_roots() const {
     }
     for (const std::string &c : children(import_base()))
         add(c);
+#ifdef __ANDROID__
+    // The app reaches no other folder by path: the folders in its files
+    // folder are where a copy pushed with adb or over USB lands (adb cannot
+    // write into the Games folder the app made), game/ the canvas launcher's
+    // import and tools/build.py --push-game's.
+    for (const std::string &c : children(android::data_dir()))
+        add(c);
+    return roots;
+#endif
     const std::string home = env("HOME");
     if (home.empty())
         return roots;
@@ -485,6 +548,41 @@ void Model::set_ui_bounds(int value) {
 void Model::set_gpu_skin(bool on) {
     if (store(kGpuSkin, on ? 1 : 2))
         gpu_skin_ = on;
+}
+
+void Model::set_battle_cells(bool on) {
+    if (store(kBattleCells, on ? 1 : 0))
+        battle_cells_ = on;
+}
+
+void Model::set_native_menus(bool on) {
+    if (store(kNativeMenus, on ? 1 : 2))
+        native_menus_ = on;
+}
+
+void Model::set_render_quality(int value) {
+    if (store(kRenderQuality, value))
+        render_quality_ = value;
+}
+
+void Model::set_shadows(int value) {
+    if (store(kShadows, value))
+        shadows_ = value;
+}
+
+void Model::set_command_panel(bool on) {
+    if (store(kCommandPanel, on ? 1 : 0))
+        command_panel_ = on;
+}
+
+void Model::set_native_touch(bool on) {
+    if (store(kNativeTouch, on ? 1 : 0))
+        native_touch_ = on;
+}
+
+void Model::set_phone_interface(int value) {
+    if (store(kPhoneInterface, value))
+        phone_interface_ = value;
 }
 
 void Model::set_skip_intro(bool on) {
@@ -592,8 +690,16 @@ void Model::accept(const std::vector<std::string> &paths) {
 }
 
 void Model::install_next() {
-    if (importing_ || install_queue_.empty())
+    if (importing_)
         return;
+    if (install_queue_.empty()) {
+#ifdef __ANDROID__
+        // Nothing more to install from what the player picked: its links
+        // (and any copy of an installer, gigabytes) go.
+        android::forget_picked();
+#endif
+        return;
+    }
     const std::string next = install_queue_.front();
     install_queue_.erase(install_queue_.begin());
     if (finder::is_patch_name(file_name(next)))
@@ -655,6 +761,14 @@ void Model::resume_install() {
     const Entry *e = selected();
     if (!e || !e->interrupted())
         return;
+    // A download from GOG.com downloads on, the same build in the same language.
+    if (InstallMarker marker; !e->root.empty() && InstallMarker::read(e->root, &marker) && marker.gog &&
+                              gog_available())
+        for (const InstallerSpec &i : config_.installers)
+            if (i.id == marker.installer) {
+                download_from_gog(i, marker.gog);
+                return;
+            }
     if (exists(e->state.setup))
         install(e->state.setup);
     else
@@ -721,6 +835,7 @@ void Model::cancel_import() {
     cancel_->store(true);
 }
 
+#ifndef __ANDROID__
 namespace {
 
 // What a file dialog hands back, posted to the main thread.
@@ -739,7 +854,27 @@ void SDLCALL picked(void *userdata, const char *const *files, int) {
 }
 
 } // namespace
+#endif
 
+#ifdef __ANDROID__
+// The system's pickers hand back documents, not paths: android_files.cpp
+// links the installers by name or copies a game folder in, on a worker.
+void Model::pick_folder() {
+    std::shared_ptr<Shared> shared = shared_;
+    android::pick(true, import_base(), config_.exclude, [shared](android::Materialize work) {
+        post(shared, [work](Model &m) { m.import_picked(work); });
+    });
+}
+
+void Model::pick_installer(const std::string &message) {
+    if (!message.empty())
+        set_notice(message);
+    std::shared_ptr<Shared> shared = shared_;
+    android::pick(false, import_base(), config_.exclude, [shared](android::Materialize work) {
+        post(shared, [work](Model &m) { m.import_picked(work); });
+    });
+}
+#else
 void Model::pick_folder() {
     std::shared_ptr<Shared> shared = shared_;
     auto *picker = new Picker{[shared](std::vector<std::string> paths) {
@@ -779,10 +914,44 @@ void Model::pick_installer(const std::string &message) {
     SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, picked, picker, props);
     SDL_DestroyProperties(props);
 }
+#endif
+
+void Model::import_picked(std::function<Outcome(const ProgressFn &, std::vector<std::string> *)> materialize) {
+    if (importing_)
+        return;
+    Progress p;
+    p.phase = Progress::Copying;
+    importing_ = p;
+    cancel_ = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> cancel = cancel_;
+    run_worker([=](const std::shared_ptr<Shared> &shared) {
+        std::vector<std::string> paths;
+        const Outcome o = materialize(
+            [&](const Progress &now) {
+                post(shared, [now](Model &m) {
+                    if (m.importing_)
+                        m.importing_ = now;
+                });
+                return !cancel->load();
+            },
+            &paths);
+        post(shared, [o, paths](Model &m) {
+            m.importing_.reset();
+            if (!o.ok) {
+                if (!o.cancelled)
+                    m.set_notice(o.error);
+                return;
+            }
+            m.accept(paths);
+        });
+    });
+}
 
 namespace {
 
 void open_folder(const std::string &dir) {
+    if (!Model::can_reveal())
+        return;
     std::string url = "file://";
     for (unsigned char c : dir) {
         if (isalnum(c) || strchr("/-_.~", c))
@@ -816,6 +985,302 @@ void Model::reveal_saves() {
         return;
     mkdirs(profile_dir_);
     open_folder(profile_dir_);
+}
+
+void Model::export_saves() {
+#ifdef __ANDROID__
+    std::shared_ptr<Shared> shared = shared_;
+    const std::string zip = android::data_dir() + "/cache-saves-export.zip";
+    char name[64];
+    const time_t now = time(nullptr);
+    struct tm tm{};
+    localtime_r(&now, &tm);
+    strftime(name, sizeof name, "HommaRe saves %Y-%m-%d.zip", &tm);
+    const std::string suggested = name;
+    run_worker([zip, suggested](const std::shared_ptr<Shared> &shared) {
+        std::string error;
+        const int count = android::export_saves(zip, &error);
+        if (count < 0) {
+            post(shared, [error](Model &m) { m.set_notice(t("savesFailed", {{"why", error}})); });
+            return;
+        }
+        // Where it goes: the player names it (the picker asked for from the
+        // main thread, where the activity's class resolves); written there
+        // from the cache.
+        post(shared, [shared, zip, suggested, count](Model &) {
+            android_create_document(suggested, [shared, zip, count](std::vector<Picked> picked, std::string) {
+                if (picked.empty()) {
+                    os_unlink(zip.c_str());
+                    return;
+                }
+                const bool ok = android_write_document(picked[0].uri, zip);
+                os_unlink(zip.c_str());
+                post(shared, [ok, count](Model &m) {
+                    m.set_notice(ok ? t("savesExported", {{"count", std::to_string(count)}})
+                                    : t("savesFailed", {{"why", "cannot write the file"}}));
+                });
+            });
+        });
+    });
+#endif
+}
+
+void Model::import_saves() {
+#ifdef __ANDROID__
+    std::shared_ptr<Shared> shared = shared_;
+    android_pick_zip_document([shared](std::vector<Picked> picked, std::string) {
+        if (picked.empty())
+            return;
+        const std::string uri = picked[0].uri;
+        post(shared, [uri](Model &m) {
+            m.run_worker([uri](const std::shared_ptr<Shared> &shared) {
+                const std::string zip = android::data_dir() + "/cache-saves-import.zip";
+                std::string error, kept;
+                int count = -1;
+                if (android_read_document(uri, zip))
+                    count = android::import_saves(zip, &kept, &error);
+                else
+                    error = "cannot read the file";
+                os_unlink(zip.c_str());
+                post(shared, [count, kept, error](Model &m) {
+                    if (count < 0)
+                        m.set_notice(t("savesFailed", {{"why", error}}));
+                    else if (kept.empty())
+                        m.set_notice(t("savesImported", {{"count", std::to_string(count)}}));
+                    else
+                        m.set_notice(t("savesImportedKept", {{"count", std::to_string(count)},
+                                                            {"folder", location(kept)}}));
+                });
+            });
+        });
+    });
+#endif
+}
+
+bool Model::can_transfer_saves() {
+#ifdef __ANDROID__
+    return true;
+#else
+    return false;
+#endif
+}
+
+void Model::share_logs() {
+#ifdef __ANDROID__
+    android::share_logs();
+#endif
+}
+
+bool Model::can_share_logs() {
+#ifdef __ANDROID__
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool Model::can_reveal() {
+#ifdef __ANDROID__
+    return false;
+#else
+    return true;
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// GOG.com
+
+bool Model::gog_available() const {
+    return gogcom::available();
+}
+
+std::vector<std::string> Model::gog_languages() const {
+    std::vector<std::string> out;
+    for (const Language &l : languages()) {
+        bool all = !config_.installers.empty();
+        for (const InstallerSpec &i : config_.installers) {
+            bool has = false;
+            for (const std::string &m : i.manifests)
+                has = has || ends_with(m, ("-" + l.code + ".json").c_str());
+            all = all && has;
+        }
+        if (all)
+            out.push_back(l.code);
+    }
+    return out;
+}
+
+void Model::show_gog() {
+    if (importing_ || !gog_available())
+        return;
+    const std::vector<std::string> offered = gog_languages();
+    auto has = [&](const std::string &c) {
+        return std::find(offered.begin(), offered.end(), c) != offered.end();
+    };
+    if (!has(gog_language_))
+        gog_language_ = has(language()) ? language() : has("en") ? "en" : offered.empty() ? "en" : offered.front();
+    gog_error_.clear();
+    gog_shown_ = true;
+    refresh_gog_library();
+    refresh_gog_sizes();
+}
+
+void Model::set_gog_language(const std::string &code) {
+    if (code == gog_language_)
+        return;
+    gog_language_ = code;
+    refresh_gog_sizes();
+}
+
+int64_t Model::gog_size(const std::string &installer) const {
+    auto it = gog_sizes_.find(installer + ":" + gog_language_);
+    return it == gog_sizes_.end() ? 0 : it->second;
+}
+
+void Model::gog_sign_in() {
+    if (gog_busy_ || !gogcom::start_sign_in)
+        return;
+    gog_busy_ = true;
+    gog_error_.clear();
+    gogcom::start_sign_in();
+}
+
+// GOG's sign-in page came back with `code` ("" when the player closed it).
+void Model::gog_signed_in(const std::string &code) {
+    if (code.empty()) {
+        gog_busy_ = false;
+        return;
+    }
+    gog_busy_ = true;
+    run_worker([code](const std::shared_ptr<Shared> &shared) {
+        std::string name;
+        gogcom::Failure f;
+        const bool ok = gogcom::sign_in(code, &name, &f);
+        post(shared, [ok, name, f](Model &m) {
+            m.gog_busy_ = false;
+            if (!ok) {
+                m.gog_error_ = t("gogSignInFailed", {{"reason", f.message}});
+                return;
+            }
+            m.gog_account_ = name;
+            m.refresh_gog_library();
+        });
+    });
+}
+
+void Model::gog_sign_out() {
+    gogcom::sign_out();
+    gog_account_.reset();
+    gog_owned_.reset();
+}
+
+// Which of the installers' products the signed-in account owns.
+void Model::refresh_gog_library() {
+    if (!gog_account_ || gog_busy_)
+        return;
+    gog_busy_ = true;
+    run_worker([](const std::shared_ptr<Shared> &shared) {
+        std::set<std::string> ids;
+        gogcom::Failure f;
+        const bool ok = gogcom::owned(&ids, &f);
+        post(shared, [ok, ids, f](Model &m) {
+            m.gog_busy_ = false;
+            if (ok) {
+                m.gog_owned_ = ids;
+            } else if (f.signed_out) {
+                m.gog_account_.reset();
+                m.gog_owned_.reset();
+                m.gog_error_ = f.message;
+            } else {
+                m.gog_error_ = f.message;
+            }
+        });
+    });
+}
+
+// The sizes of the downloads in the chosen language (GOG's public build data).
+void Model::refresh_gog_sizes() {
+    const std::string language = gog_language_;
+    for (const InstallerSpec &installer : config_.installers) {
+        const std::string key = installer.id + ":" + language;
+        if (gog_sizes_.count(key))
+            continue;
+        run_worker([installer, language, key](const std::shared_ptr<Shared> &shared) {
+            int64_t bytes = 0;
+            gogcom::Failure f;
+            if (gogcom::estimate(installer, language, &bytes, &f))
+                post(shared, [key, bytes](Model &m) { m.gog_sizes_[key] = bytes; });
+        });
+    }
+}
+
+void Model::download_from_gog(const InstallerSpec &installer,
+                              const std::optional<InstallMarker::Gog> &source) {
+    const std::string base = import_base();
+    if (importing_ || base.empty())
+        return;
+    const std::string language = source ? source->language : gog_language_;
+    const std::string build = source ? source->build : "";
+    const std::string title = installer.title.text().empty() ? installer.folder : installer.title.text();
+    gog_shown_ = false;
+    Progress p;
+    p.name = title;
+    p.current = "GOG.com";
+    p.phase = Progress::Checking;
+    importing_ = p;
+    cancel_ = std::make_shared<std::atomic<bool>>(false);
+    const Config config = config_;
+    const std::string manifest_dir = manifest_dir_;
+    std::shared_ptr<std::atomic<bool>> cancel = cancel_;
+    run_worker([=](const std::shared_ptr<Shared> &shared) {
+        Outcome o;
+        bool signed_out = false;
+        std::set<std::string> ids;
+        gogcom::Failure f;
+        gogcom::Plan plan;
+        if (!gogcom::owned(&ids, &f)) {
+            o = Outcome::fail(f.message);
+            signed_out = f.signed_out;
+        } else if (!ids.count(installer.gog_id)) {
+            o = Outcome::fail(t("gogNotInLibrary", {{"name", title}}));
+        } else if (!gogcom::plan(installer, language, build, config, manifest_dir, base,
+                                 [cancel] { return !cancel->load(); }, &plan, &f)) {
+            o = f.message.empty() ? Outcome::cancel() : Outcome::fail(f.message);
+            signed_out = f.signed_out;
+        } else {
+            o = gogcom::run(plan, [&](const Progress &now) {
+                post(shared, [now](Model &m) {
+                    if (m.importing_)
+                        m.importing_ = now;
+                });
+                return !cancel->load();
+            });
+            signed_out = !o.ok && !gogcom::account();
+        }
+        const std::vector<std::string> games = installer.games;
+        post(shared, [o, signed_out, games](Model &m) {
+            m.importing_.reset();
+            if (o.ok) {
+                std::string pick;
+                for (const std::string &id : games)
+                    for (const Entry &e : m.entries_)
+                        if (pick.empty() && e.spec.id == id && e.playable_here)
+                            pick = id;
+                if (pick.empty() && !games.empty())
+                    pick = games.front();
+                if (!pick.empty())
+                    m.selected_id_ = pick;
+            } else if (signed_out) {
+                m.gog_account_.reset();
+                m.gog_owned_.reset();
+                m.gog_error_ = o.error;
+                m.gog_shown_ = true;
+            } else if (!o.cancelled) {
+                m.set_notice(t("installFailed", {{"reason", o.error}}));
+            }
+            m.refresh();
+        });
+    });
 }
 
 } // namespace launcher::native

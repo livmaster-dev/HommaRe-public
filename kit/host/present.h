@@ -66,9 +66,9 @@ void host_present_point_to_guest(double drawable_w, double drawable_h, int guest
 // and published layout, the input gate (fed game-rectangle pixels by the
 // window host), the gesture mapper's edges and the on-screen controls' area.
 //
-// Landscape (dw >= dh): the whole drawable, which is where the presenter has
-// always composed; the compositor then places the guest image inside it as
-// before. Portrait (dh > dw, a phone held upright): full width, the guest's
+// Landscape, or near square (host_upright_screen says no): the whole drawable,
+// which is where the presenter has always composed; the compositor then places
+// the guest image inside it as before. A phone held upright: full width, the guest's
 // aspect kept, pinned `safe_top` pixels down, leaving the space below for the
 // controls. A portrait image too tall to fit below `safe_top` takes the
 // landscape rule. No guest mode yet (gw or gh <= 0): the whole drawable.
@@ -278,6 +278,11 @@ void host_present_stage_rgba(const uint8_t *rgba, int w, int h);
 // path. Only drawable acknowledgements enter the windowed continuous metric.
 uint64_t host_present_unique_completed(void);
 uint64_t host_present_repeats(void);
+// Full-screen textures created for per-frame composition; recycled ones are not
+// counted, so this stops growing once the pool has warmed up.
+uint64_t host_present_composites_created(void);
+// Test only: apply the once-per-refresh repeat limit (also to a fake service).
+void host_present_test_repeat_limit(int on);
 uint64_t host_present_drops(void);
 uint64_t host_present_waits(void);
 // Sealed frames that carried the open settings page.
@@ -289,6 +294,15 @@ uint64_t host_present_transition_epoch(void);
 int host_metric_continuous(double *min_bucket, double *elapsed_s);
 int host_metric_throughput(double *min_bucket, double *elapsed_s);
 void host_present_tick_for_test(double ts);
+// Issue #62: whether a display tick with no new frame presents the last image
+// again. The layer keeps showing its last drawable, so an unchanged image is
+// presented again only when something drawn on top of it, or its size, changed:
+// a host prompt open or just closed, the on-screen controls, a new drawable
+// size, or a game that has sealed nothing for a while (a load) and whose
+// overlays should stay live. Otherwise an extra present only counts towards
+// the display's present rate - which is what Metal's HUD reports as FPS.
+int host_present_repeat_needed(double since_last_new_s, int size_changed, int prompt,
+                               int controls);
 #ifdef __cplusplus
 }
 #endif

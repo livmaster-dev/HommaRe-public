@@ -51,11 +51,31 @@ struct PixelVariant {
     uint16_t projected_mask = 0; // stages with D3DTTFF_PROJECTED
     uint16_t depth_mask = 0;     // stages whose bound texture holds depth
     uint16_t alpha_mask = 0;     // stages stored as red that sample as alpha (WGSL only)
+    // For shaders that compare a height in stage 1's alpha with the pixel's and
+    // choose lit or shaded (soft_shadow_of): 1 weighs the comparison over the
+    // 3x3 texels around, 2 over 4x4 (GLSL and MSL).
+    uint8_t soft_shadow = 0;
+    // The draw has no alpha test, and the shader no discard for one: a tile-based
+    // GPU then need not shade what a nearer surface covers (GLSL and MSL).
+    bool no_alpha_test = false;
     uint64_t key() const {
-        return (uint64_t)alpha_mask << 48 | (uint64_t)depth_mask << 32 | (uint64_t)cube_mask << 16 |
-               projected_mask;
+        const uint64_t k = ((uint64_t)alpha_mask << 48 | (uint64_t)depth_mask << 32 |
+                            (uint64_t)cube_mask << 16 | projected_mask) ^
+                           (no_alpha_test ? 0xd6e8feb86659fd93ull : 0);
+        return soft_shadow ? (k + soft_shadow) * 0x9e3779b97f4a7c15ull ^ 0x5f0f7ull : k;
     }
 };
+
+// Where a ps_1_x program compares the height a shadow map's texel holds in
+// stage 1's alpha with the pixel's own: the ADD that takes their difference
+// (saturated, times 4), the ADD of the constant that moves the threshold to
+// one half, and the CND that takes one colour or the other. The Heroes V
+// games' shadow receivers are all of this shape.
+struct SoftShadow {
+    int diff = -1, bias = -1, choice = -1;
+    uint32_t constant = 0;
+};
+bool soft_shadow_of(const d9sh::Program &p, SoftShadow *out);
 
 // Vertex fetch: for the input registers the vertex declaration feeds from
 // stream 0, the element's D3DDECLTYPE and byte offset. A vertex shader made

@@ -3,6 +3,7 @@
 #include "memory.h"
 #include "win32.h"
 #include "loader.h"
+#include "vb_store.h"
 
 #include "../platform/os.h"
 #if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
@@ -33,6 +34,7 @@ RecompDirty g_dirty[RECOMP_DIRTY_SLOTS];
 uint32_t g_dirty_count = 0;
 uint32_t g_track_base, g_track_len;
 uint8_t *g_track_pages;
+uint8_t *g_mem_alias = nullptr;
 
 namespace {
 struct WatchArm {
@@ -353,12 +355,31 @@ void mem_init() {
     if (g_mem) {
         os_vm_release(g_mem, GUEST_SIZE);
         g_mem = nullptr;
+        if (g_mem_alias)
+            os_vm_release(g_mem_alias, GUEST_SIZE);
+        g_mem_alias = nullptr;
     }
     void *p = nullptr;
     if (recomp_fixed_guest_base) {
         // The translated code addresses the arena from this constant
         // (runtime/x86.h), so anywhere else would be wrong, not just slower.
-        p = os_vm_reserve_at((void *)(uintptr_t)RECOMP_FIXED_GUEST_ADDRESS, GUEST_SIZE);
+        void *const at = (void *)(uintptr_t)RECOMP_FIXED_GUEST_ADDRESS;
+        // RECOMP_GUEST_ALIAS=0/1: the second mapping vb_store.h writes through
+        // (default: on Android, where an mprotect is dearest).
+#ifdef __ANDROID__
+        const bool alias_default = true;
+#else
+        const bool alias_default = false;
+#endif
+        const char *v = recomp_env("GUEST_ALIAS");
+        if (recomp_write_track_protect && (v && *v ? v[0] != '0' : alias_default)) {
+            void *alias = nullptr;
+            p = os_vm_reserve_twice(at, GUEST_SIZE, &alias);
+            g_mem_alias = (uint8_t *)alias;
+            LOGW("guest memory: %s", p ? "mapped twice" : "no second mapping");
+        }
+        if (!p)
+            p = os_vm_reserve_at(at, GUEST_SIZE);
         if (!p) {
             fprintf(stderr, "[recomp] fatal: cannot map guest memory at %#llx\n",
                     (unsigned long long)RECOMP_FIXED_GUEST_ADDRESS);
@@ -380,6 +401,9 @@ void mem_shutdown() {
     if (g_mem) {
         os_vm_release(g_mem, GUEST_SIZE);
         g_mem = nullptr;
+        if (g_mem_alias)
+            os_vm_release(g_mem_alias, GUEST_SIZE);
+        g_mem_alias = nullptr;
     }
     if (g_blocks) {
         delete g_blocks;

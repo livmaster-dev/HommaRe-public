@@ -56,10 +56,35 @@ FLAG_LIVENESS = "block"
 # them. Locals are not reloaded after every guest store, which may alias the
 # context as far as the C compiler knows.
 REG_CACHE = False
+# game.toml [translate] flag_cache: keep the six arithmetic flags in C locals
+# inside each function body too (cache_flags), stored to the context only
+# where something else can read them and only when changed since the last
+# store, and read again after anything that may write them. With the flags in
+# the context every flag store is a memory store the C compiler must keep,
+# since a guest store may alias the context; a local it drops when dead.
+FLAG_CACHE = False
+# game.toml [translate] x87_cache: inside a straight run of instructions (no
+# label, call, jump or return between them) keep the x87 registers the run
+# touches in C locals (X87Run). The context's registers, tags, exact-integer
+# marks and TOP are written once where the run ends, exactly as the
+# instruction-by-instruction code would have left them.
+X87_CACHE = False
+# game.toml [translate] xmm_cache: keep the XMM registers a function uses in C
+# locals (cache_xmm), written to the context before a call or return where
+# changed and read again after a call. In the context a MOVSS from memory is
+# four stores the C compiler must keep, and every operation loads its operands
+# back.
+XMM_CACHE = False
 # game.toml [translate] ret_hint: each CALL stores its continuation in
 # c->ret_expect, each function takes it on entry, and a RET that pops it back
 # returns without recomp_return's continuation lookup (runtime/x86.h).
 RET_HINT = False
+# game.toml [translate] vb_writers: the functions that build vertices in the
+# renderer's write-protected buffers. Their stores go through runtime/vb_store.h,
+# which marks the page and writes by the arena's second mapping where there is
+# one, instead of opening and closing the page around them.
+VB_WRITERS = frozenset()
+VB_STORE = re.compile(r"(?<![\w])wr(8|16|32|64|f32|f64)\((?!\(?(?:r4_|c->r\[4\]))")
 FUNCTION_ALIGNMENT = 16
 
 #: game.toml [translate] rewrites: an instruction's memory operand moved to a
@@ -100,8 +125,11 @@ def configure_module(cfg, key):
     global RESUMABLE_STACKS, FLAG_LIVENESS
     RESUMABLE_STACKS = cfg["translate"].get("resumable_stacks", False)
     FLAG_LIVENESS = cfg["translate"].get("flag_liveness", "block")
-    global REG_CACHE, RET_HINT
+    global REG_CACHE, RET_HINT, FLAG_CACHE, X87_CACHE, XMM_CACHE
     REG_CACHE = bool(cfg["translate"].get("reg_cache", False))
+    FLAG_CACHE = bool(cfg["translate"].get("flag_cache", False))
+    X87_CACHE = bool(cfg["translate"].get("x87_cache", False))
+    XMM_CACHE = bool(cfg["translate"].get("xmm_cache", False))
     RET_HINT = bool(cfg["translate"].get("ret_hint", False))
     mods = {m["key"]: m for m in cfg.get("aux_modules", [])}
     if key not in mods:
@@ -123,8 +151,9 @@ def configure_module(cfg, key):
     # The executable's [translate] redirects, patches and seeds name its own
     # addresses; a module translated after configure() must not inherit them
     # (every exe redirect "matched nothing" in msvcr71).
-    global OPERAND_REDIRECTS, INSTRUCTION_PATCHES, DATA_SEEDS
+    global OPERAND_REDIRECTS, INSTRUCTION_PATCHES, DATA_SEEDS, VB_WRITERS
     OPERAND_REDIRECTS, INSTRUCTION_PATCHES, DATA_SEEDS = {}, {}, []
+    VB_WRITERS = frozenset()
 
 
 def read_discovered(path):
@@ -158,9 +187,14 @@ def configure(cfg):
     global RESUMABLE_STACKS, FLAG_LIVENESS
     RESUMABLE_STACKS = cfg["translate"].get("resumable_stacks", False)
     FLAG_LIVENESS = cfg["translate"].get("flag_liveness", "block")
-    global REG_CACHE, RET_HINT
+    global REG_CACHE, RET_HINT, FLAG_CACHE, X87_CACHE, XMM_CACHE
     REG_CACHE = bool(cfg["translate"].get("reg_cache", False))
+    FLAG_CACHE = bool(cfg["translate"].get("flag_cache", False))
+    X87_CACHE = bool(cfg["translate"].get("x87_cache", False))
+    XMM_CACHE = bool(cfg["translate"].get("xmm_cache", False))
     RET_HINT = bool(cfg["translate"].get("ret_hint", False))
+    global VB_WRITERS
+    VB_WRITERS = frozenset(int(a) for a in cfg["translate"].get("vb_writers", ()))
     EXTRA_ENTRY_POINTS = frozenset(int(a) for a in cfg["translate"].get("entry_points", ()))
     global DATA_RANGES
     DATA_RANGES = tuple((int(lo), int(hi)) for lo, hi in cfg["translate"].get("data_ranges", ()))
@@ -842,6 +876,8 @@ REG_FREE_HELPERS = frozenset((
     "fx87", "fx87_exact", "fto_float", "fto_i16", "fto_i32", "fto_i64", "recomp_comis",
     "fpush", "fpush_st", "fpush_int", "fcopy", "fxch", "fstsw", "fcom", "fucom", "fdivz",
     "fround_cw", "x87_set_cw", "fist_i16", "fist_i32", "fist_i64", "fistt_i32", "fistt_i64",
+    "ftag_put", "ftag_of", "fist_i16_v", "fist_i32_v", "fist_i64_v", "fistt_i16_v", "fistt_i32_v",
+    "fistt_i64_v",
     "x86_get_eflags", "x86_set_eflags", "imul2_32_f", "shld32_f", "shrd32_f"))
 REG_FREE_HELPER_RE = re.compile(r"^(shl|shr|sar|rol|ror|rcl|rcr)(8|16|32)_f$")
 # Helpers that use some registers: those are written back before and read
@@ -915,6 +951,321 @@ def cache_registers(out, prologue):
             rewritten.append(indent + " ".join("r%d_ = c->r[%d];" % (r, r) for r in reload))
     decl = "    uint32_t " + ", ".join("r%d_ = c->r[%d]" % (r, r) for r in sorted(used)) + ";"
     return [out[0], decl] + out[1:prologue] + rewritten
+
+
+# ------------------------------------------------------------ flag cache --
+
+#: Helpers that take the context but never read or write the six arithmetic
+#: flags (runtime/x86.h). FCOM and FUCOM report into the FPU status word, not
+#: EFLAGS; FCOMI, FUCOMI and COMISS/COMISD (recomp_comis) do write EFLAGS and
+#: are in FLAG_HELPERS instead. test_translate_flags.py checks both tables
+#: against x86.h.
+FLAG_FREE_HELPERS = frozenset((
+    "ST", "xmm_f32", "xmm_set_f32", "xmm_f64", "xmm_set_f64", "fdrop", "fset", "fpop",
+    "fx87", "fx87_exact", "fto_float", "fto_i16", "fto_i32", "fto_i64",
+    "fpush", "fpush_st", "fpush_int", "fcopy", "fxch", "fstsw", "fcom", "fucom", "fdivz",
+    "fround_cw", "x87_set_cw", "fist_i16", "fist_i32", "fist_i64", "fistt_i32", "fistt_i64",
+    "ftag_put", "ftag_of", "fist_i16_v", "fist_i32_v", "fist_i64_v", "fistt_i16_v", "fistt_i32_v",
+    "fistt_i64_v"))
+_SHIFT_FLAGS = frozenset(("cf", "of", "pf", "sf", "zf"))
+_MUL_FLAGS = frozenset(("cf", "of"))
+_SAHF_FLAGS = frozenset(("cf", "pf", "af", "zf", "sf"))
+#: Helpers that read or write some flags in the context, as (stored before the
+#: call, read again after it). A helper that reads a flag, or may leave one
+#: alone (a shift by a zero count), needs it stored first; one that always
+#: writes a flag only needs it read back.
+FLAG_HELPERS = {
+    "recomp_comis": (NO_FLAGS, ALL_FLAGS),
+    "fcomi": (NO_FLAGS, ALL_FLAGS), "fucomi": (NO_FLAGS, ALL_FLAGS),
+    "x86_get_eflags": (ALL_FLAGS, NO_FLAGS),
+    "x86_set_eflags": (NO_FLAGS, ALL_FLAGS),
+    "x86_sahf": (NO_FLAGS, _SAHF_FLAGS),
+    "shld32_f": (_SHIFT_FLAGS, _SHIFT_FLAGS), "shrd32_f": (_SHIFT_FLAGS, _SHIFT_FLAGS),
+    "mul8": (NO_FLAGS, _MUL_FLAGS), "mul16": (NO_FLAGS, _MUL_FLAGS),
+    "mul32": (NO_FLAGS, _MUL_FLAGS), "imul8": (NO_FLAGS, _MUL_FLAGS),
+    "imul16": (NO_FLAGS, _MUL_FLAGS), "imul32": (NO_FLAGS, _MUL_FLAGS),
+    "imul2_16_f": (NO_FLAGS, _MUL_FLAGS), "imul2_32_f": (NO_FLAGS, _MUL_FLAGS),
+    "bsr32_f": (NO_FLAGS, frozenset(("zf",))), "bsf32_f": (NO_FLAGS, frozenset(("zf",))),
+}
+FLAG_ORDER = ("cf", "zf", "sf", "of", "pf", "af")
+_FLAG_REF = re.compile(r"c->eflags_(cf|zf|sf|of|pf|af)\b")
+_FLAG_WRITE = re.compile(
+    r"(?:\+\+|--)\s*c->eflags_(cf|zf|sf|of|pf|af)\b"
+    r"|c->eflags_(cf|zf|sf|of|pf|af)\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--)")
+_BARE_CTX = re.compile(r"(?<![\w.>])c\b(?!\s*->)")
+_COMMENT = re.compile(r"/\*.*?\*/")
+# A macro may use the context without naming it: only these are known not to
+# (ST takes it as an argument; the call macros are observers anyway).
+_UPPER_CALL = re.compile(r"\b([A-Z][A-Z0-9_]+)\s*\(")
+_KNOWN_MACROS = frozenset(("ST", "CALL_FN", "CALL_IND", "JUMP_FN", "FN"))
+_RETURN = re.compile(r"\breturn\b")
+# A line whose last statement is an unconditional return (not `if (x) return;`).
+_ENDS_RETURNING = re.compile(r"(?:^|[;{}]\s*)return;$")
+_GOTO = re.compile(r"\bgoto\s+L_([0-9a-f]{8})\s*;")
+_LABEL_DEF = re.compile(r"^L_([0-9a-f]{8}):")
+_LABEL_ANY = re.compile(r"\bL_([0-9a-f]{8})\b")
+
+
+def flag_helper_flags(name):
+    """(stored before, read again after) for a context-taking helper, or None
+    when nothing says it leaves any flag alone (a translated function, a
+    runtime service)."""
+    if name in FLAG_FREE_HELPERS:
+        return (NO_FLAGS, NO_FLAGS)
+    if REG_FREE_HELPER_RE.match(name):
+        return (_SHIFT_FLAGS, _SHIFT_FLAGS)
+    return FLAG_HELPERS.get(name)
+
+
+def cache_context(out, prologue, state):
+    """Rewrite one function's lines (out[:prologue] is its opening and dispatch)
+    so a part of the context - the arithmetic flags or the XMM registers, as
+    `state` describes it, called "flags" below - lives in locals.
+
+    A line through which something outside the function may see the flags - a
+    call to a translated function or a runtime service, a helper that reads
+    or writes them (state.helper), a return, an indirect jump - keeps the
+    context form for its own flag references. Before it, the flags it may read
+    are stored, but only those a path from the last store or reload can have
+    changed ("dirty"); after it, the flags it may write are read again. The
+    dirty sets come from a forward pass over the lines: a goto carries its set
+    to its label, an if or switch block joins the path that skipped it, and a
+    label named other than by a goto starts with every flag dirty.
+
+    Returns None, leaving the function as it was, where that cannot be done
+    safely: setjmp and SEH frames, a reference state.cacheable refuses, a C loop or
+    an else, a label inside a block, and the placements cache_registers
+    refuses (an observing line that also jumps, opens a block or starts with
+    else, a closing brace, case or default)."""
+    NONE = frozenset()
+    head, body = out[:prologue], out[prologue:]
+    text = "\n".join(body)
+    if ("setjmp" in text or "seh_" in text or "seh_mark_" in "\n".join(head)
+            or not state.cacheable(text)):
+        return None
+    cached = state.refs(text)
+    if not cached:
+        return None
+    n = len(body)
+    codes = [_COMMENT.sub("", line).strip() for line in body]
+    spill_at = []        # state stored before each line, if dirty
+    reload_at = []       # state read again after each line
+    writes = []          # state a plain line assigns
+    gotos = []
+    label_at = []
+    # Blocks each line opens less those it closes. The generated code has no
+    # braces in strings or characters, and comments are already gone.
+    braces = [code.count("{") - code.count("}") for code in codes]
+    for code in codes:
+        refs = state.refs(code)
+        spill, reload = NONE, NONE
+        if (_MACRO_CALL.search(code) or _RETURN.search(code)
+                or any(m not in _KNOWN_MACROS for m in _UPPER_CALL.findall(code))
+                or len(_BARE_CTX.findall(code)) > len(_CTX_CALL.findall(code))):
+            spill = reload = state.ALL   # the context reaches something unnamed
+        else:
+            for name in _CTX_CALL.findall(code):
+                f = state.helper(name)
+                if f is None:
+                    spill = reload = state.ALL
+                    break
+                spill, reload = spill | f[0], reload | f[1]
+        if spill or reload:
+            spill_at.append((spill | refs) & cached)
+            reload_at.append((reload | refs) & cached)
+            writes.append(NONE)
+        else:
+            spill_at.append(NONE)
+            reload_at.append(NONE)
+            writes.append(state.writes(code) & cached)
+        gotos.append(_GOTO.findall(code))
+        m = _LABEL_DEF.match(code)
+        label_at.append(m.group(1) if m else None)
+    # A label named other than by a goto in this body (a pushed return
+    # address, say) can be reached from anywhere: it starts fully dirty.
+    label_in = {}
+    for code in codes:
+        for lab in _LABEL_ANY.findall(_LABEL_DEF.sub("", _GOTO.sub("", code))):
+            label_in[lab] = set(cached)
+    before = [NONE] * n
+    while True:
+        changed = False
+        dirty = set()
+        stack = []
+        for i in range(n):
+            code = codes[i]
+            if label_at[i] is not None:
+                if stack:
+                    return None
+                dirty |= label_in.setdefault(label_at[i], set())
+            if code.startswith(("case ", "default")):
+                if not stack or stack[-1][0] != "cond":
+                    return None
+                dirty |= stack[-1][1]        # entered from the switch
+            before[i] = frozenset(dirty)
+            if spill_at[i] or reload_at[i]:
+                dirty -= spill_at[i]         # stored before the line
+                dirty -= reload_at[i]        # read again after it
+            else:
+                dirty |= writes[i]
+            for target in gotos[i]:
+                want = label_in.setdefault(target, set())
+                if not dirty <= want:
+                    want |= dirty
+                    changed = True
+            net = braces[i]
+            if net == -1 and code.endswith("}") and (code == "}" or not code.startswith("}")):
+                # `}` alone, or a statement that closes its block: after the
+                # line's own effects, the block ends here.
+                if "else" in code or not stack:
+                    return None
+                kind, other = stack.pop()
+                if kind == "cond":
+                    dirty |= other           # the path that skipped the block
+            elif net == 1 and "else" not in code and not code.startswith("}"):
+                if code.startswith("{"):
+                    stack.append(("block", None))
+                elif code.startswith(("if ", "if(", "switch ", "switch(")) and code.endswith("{"):
+                    stack.append(("cond", set(dirty)))
+                else:
+                    return None              # a loop, a do: not modelled
+            elif net != 0 or (code.startswith("}") and code != "}"):
+                return None                  # an else, a do-while's end
+        if stack:
+            return None
+        if not changed:
+            break
+    rewritten = []
+    for i, line in enumerate(body):
+        if not (spill_at[i] or reload_at[i]):
+            rewritten.append(state.local(line))
+            continue
+        code = codes[i]
+        spill = [r for r in state.ORDER if r in spill_at[i] and r in before[i]]
+        reload = [r for r in state.ORDER if r in reload_at[i]]
+        indent = line[:len(line) - len(line.lstrip())]
+        pre = " ".join(state.store(r) for r in spill)
+        # A jump-table arm that leaves the function (`default: c->eip = ...;
+        # recomp_jump(c, t_); return;`, `case ...: JUMP_FN(...);`): the store
+        # goes after its label, and nothing follows it to reload for.
+        if (code.startswith(("case ", "default")) and "goto " not in code
+                and (code.endswith("return;") or "JUMP_FN(" in code)):
+            label, rest = line.strip().split(":", 1)
+            rewritten.append(indent + label + ":" + (" " + pre if pre else "") + rest)
+            continue
+        if "goto " in code or code.startswith(("else", "}", "case ", "default")):
+            return None   # the store or the reload would land where control does not pass
+        if code.endswith("{"):
+            return None   # the reload would land inside the block the line opens
+        rewritten.append(indent + pre + " " + line.strip() if pre else line)
+        if reload and not _ENDS_RETURNING.search(code):
+            rewritten.append(indent + " ".join(state.load(r) for r in reload))
+    decl = "    " + state.declare([r for r in state.ORDER if r in cached])
+    return [out[0], decl] + out[1:prologue] + rewritten
+
+
+class FlagState(object):
+    """What cache_context needs to know of the six arithmetic flags."""
+    ALL = ALL_FLAGS
+    ORDER = FLAG_ORDER
+    helper = staticmethod(flag_helper_flags)
+
+    @staticmethod
+    def cacheable(text):
+        return "&c->eflags" not in text
+
+    @staticmethod
+    def refs(code):
+        return frozenset(_FLAG_REF.findall(code))
+
+    @staticmethod
+    def writes(code):
+        return frozenset(a or b for a, b in _FLAG_WRITE.findall(code))
+
+    @staticmethod
+    def local(line):
+        return _FLAG_REF.sub(lambda m: "f%s_" % m.group(1), line)
+
+    @staticmethod
+    def store(f):
+        return "c->eflags_%s = f%s_;" % (f, f)
+
+    @staticmethod
+    def load(f):
+        return "f%s_ = c->eflags_%s;" % (f, f)
+
+    @staticmethod
+    def declare(flags):
+        return "uint32_t " + ", ".join("f%s_ = c->eflags_%s" % (f, f) for f in flags) + ";"
+
+
+_XMM_ANY = re.compile(r"c->xmm\b|\bxmm_(?:set_)?f(?:32|64)\(")
+_XMM_REF = re.compile(r"c->xmm\[(\d)\](?=\[)|\bxmm_(?:set_)?f(?:32|64)\(c, (\d)(?=[,)])")
+_XMM_WRITE = re.compile(
+    r"c->xmm\[(\d)\]\[\d\]\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--)"
+    r"|memcpy\(\s*&c->xmm\[(\d)\]|\bxmm_set_f(?:32|64)\(c, (\d),")
+_XMM_LANE = re.compile(r"c->xmm\[(\d)\](?=\[)")
+_XMM_HELPER = re.compile(r"\bxmm_((?:set_)?f(?:32|64))\(c, (\d)(?=[,)])")
+#: Helpers that take the context but touch no XMM register: of runtime/x86.h's
+#: only the four xmm_ accessors do (test_translate_xmm.py checks it).
+XMM_FREE_HELPERS = (FLAG_FREE_HELPERS | frozenset(FLAG_HELPERS)) - frozenset(
+    ("xmm_f32", "xmm_set_f32", "xmm_f64", "xmm_set_f64"))
+_XMM_ACCESSORS = frozenset(("xmm_f32", "xmm_set_f32", "xmm_f64", "xmm_set_f64"))
+
+
+class XmmState(object):
+    """What cache_context needs to know of the eight XMM registers. Each lives
+    in a local uint32_t xN_[4], which the C compiler splits into its lanes; a
+    register counts as written whole, so its other lanes are the ones read at
+    entry or after the last call."""
+    ORDER = tuple("01234567")
+    ALL = frozenset(ORDER)
+
+    @staticmethod
+    def helper(name):
+        if name in XMM_FREE_HELPERS or name in _XMM_ACCESSORS or REG_FREE_HELPER_RE.match(name):
+            return (frozenset(), frozenset())
+        return None
+
+    @staticmethod
+    def cacheable(text):
+        return len(_XMM_ANY.findall(text)) == len(_XMM_REF.findall(text))
+
+    @staticmethod
+    def refs(code):
+        return frozenset(a or b for a, b in _XMM_REF.findall(code))
+
+    @staticmethod
+    def writes(code):
+        return frozenset(a or b or d for a, b, d in _XMM_WRITE.findall(code))
+
+    @staticmethod
+    def local(line):
+        line = _XMM_LANE.sub(lambda m: "x%s_" % m.group(1), line)
+        return _XMM_HELPER.sub(lambda m: "xmmv_%s(x%s_" % (m.group(1), m.group(2)), line)
+
+    @staticmethod
+    def store(r):
+        return "memcpy(c->xmm[%s], x%s_, 16);" % (r, r)
+
+    @staticmethod
+    def load(r):
+        return "memcpy(x%s_, c->xmm[%s], 16);" % (r, r)
+
+    @staticmethod
+    def declare(regs):
+        return ("uint32_t " + ", ".join("x%s_[4]" % r for r in regs) + "; " +
+                " ".join(XmmState.load(r) for r in regs))
+
+
+def cache_flags(out, prologue):
+    """FLAG_CACHE: the arithmetic flags in locals fcf_ ... faf_ (cache_context)."""
+    return cache_context(out, prologue, FlagState)
+
+
+def cache_xmm(out, prologue):
+    """XMM_CACHE: the XMM registers in locals x0_ ... x7_ (cache_context)."""
+    return cache_context(out, prologue, XmmState)
 
 
 def flag_effect(insn):
@@ -1888,7 +2239,285 @@ def noreturn_callees_from(parsed, iat_names, image=None):
     return out
 
 
+# ------------------------------------------------------------------ x87 ----
+
+class X87Flush(Exception):
+    """The x87 run cannot take this instruction: the run is written back to
+    the context and the instruction is translated against the context."""
+
+
+class X87Context(object):
+    """The x87 stack in the context: every instruction reads and writes c->st,
+    the tags and TOP through runtime/x86.h's helpers."""
+    caching = False
+
+    def st(self, n):
+        return "ST(c, %d)" % n
+
+    def set(self, n, v):
+        return ["fset(c, %d, %s);" % (n, v)]
+
+    def push(self, v):
+        return ["fpush(c, %s);" % v]
+
+    def push_int(self, v):
+        return ["fpush_int(c, %s);" % v]
+
+    def push_st(self, i):
+        return ["fpush_st(c, %d);" % i]
+
+    def pop(self):
+        return ["fdrop(c);"]
+
+    def pop2(self):
+        return ["fdrop(c); fdrop(c);"]
+
+    def copy(self, d, s):
+        return ["fcopy(c, %d, %d);" % (d, s)]
+
+    def xch(self, i):
+        return ["fxch(c, %d);" % i]
+
+    def fist(self, f, size):
+        return "%s_i%d(c)" % (f, size)
+
+    def bstp(self, addr):
+        return ["wrbcd80(%s, fpop(c));" % addr]
+
+    def whole_state(self):
+        """An instruction that reads or writes TOP, the tags or the whole
+        x87 state, not just ST(i) values."""
+
+    def take_pre(self):
+        return []
+
+
+class X87Run(object):
+    """The x87 registers in C locals over a straight run of instructions
+    (game.toml [translate] x87_cache).
+
+    Positions count from TOP as it was when the run began (x87t_): ST(i) is
+    position depth + i, and a push lowers depth. A position holds
+      ("E", e)     what position e held when the run began - value, exact
+                   integer and tag, all still in the context, which the run
+                   does not write until it ends;
+      ("V", v)     a double in the local v (not an exact integer);
+      ("I", v, i)  FILD's value: the double v and the exact int64 i;
+      ("P", slot)  popped: the register keeps slot's value, its tag empty.
+    A position never touched is ("E", p). At the end the context is written
+    once: the entry contents that moved are read first, then each changed
+    position, its tag, and TOP - the state the per-instruction helpers would
+    have left. Eight positions apart are one register, so a run that would
+    span eight positions ends before it does (X87Flush)."""
+    caching = True
+
+    def __init__(self, names):
+        self.names = names            # [next free number], shared per function
+        self.depth = 0
+        self.slots = {}
+        self.loads = {}               # entry position -> local with its value
+        self.lo = self.hi = None      # the positions touched so far
+        self.doubles = []
+        self.ints = []
+        self.pre = []
+        self.taken = 0
+
+    def clone(self):
+        o = X87Run.__new__(X87Run)
+        o.names = self.names
+        o.depth, o.lo, o.hi, o.taken = self.depth, self.lo, self.hi, self.taken
+        o.slots = dict(self.slots)
+        o.loads = dict(self.loads)
+        o.doubles = list(self.doubles)
+        o.ints = list(self.ints)
+        o.pre = list(self.pre)
+        return o
+
+    def _new(self, kind):
+        n = self.names[0]
+        self.names[0] += 1
+        name = "x87%s%d_" % (kind, n)
+        (self.doubles if kind == "f" else self.ints).append(name)
+        return name
+
+    @staticmethod
+    def phys(p):
+        return "(x87t_ + %du) & 7u" % (p % 8)
+
+    def _touch(self, p):
+        self.lo = p if self.lo is None else min(self.lo, p)
+        self.hi = p if self.hi is None else max(self.hi, p)
+        if self.hi - self.lo >= 8:
+            raise X87Flush("the run would reach a register twice")
+
+    def _slot(self, p):
+        self._touch(p)
+        return self.slots.get(p, ("E", p))
+
+    def _value(self, slot):
+        if slot[0] == "E":
+            e = slot[1]
+            if e not in self.loads:
+                v = self._new("f")
+                self.loads[e] = v
+                self.pre.append("%s = c->st[%s];" % (v, self.phys(e)))
+            return self.loads[e]
+        if slot[0] in ("V", "I"):
+            return slot[1]
+        raise X87Flush("a popped register is read")
+
+    def st(self, n):
+        return self._value(self._slot(self.depth + n))
+
+    def set(self, n, v):
+        p = self.depth + n
+        self._touch(p)
+        name = self._new("f")
+        self.slots[p] = ("V", name)
+        return ["%s = %s;" % (name, v)]
+
+    def push(self, v):
+        name = self._new("f")
+        self.depth -= 1
+        self._touch(self.depth)
+        self.slots[self.depth] = ("V", name)
+        return ["%s = %s;" % (name, v)]
+
+    def push_int(self, v):
+        i = self._new("i")
+        name = self._new("f")
+        self.depth -= 1
+        self._touch(self.depth)
+        self.slots[self.depth] = ("I", name, i)
+        return ["%s = (int64_t)(%s);" % (i, v), "%s = (double)%s;" % (name, i)]
+
+    def push_st(self, i):
+        src = self._slot(self.depth + i)
+        if src[0] == "P":
+            raise X87Flush("a popped register is read")
+        self.depth -= 1
+        self._touch(self.depth)
+        self.slots[self.depth] = src
+        return []
+
+    def pop(self):
+        p = self.depth
+        self.slots[p] = ("P", self._slot(p))
+        self.depth += 1
+        return []
+
+    def pop2(self):
+        return self.pop() + self.pop()
+
+    def copy(self, d, s):
+        src = self._slot(self.depth + s)
+        self._touch(self.depth + d)
+        self.slots[self.depth + d] = src
+        return []
+
+    def xch(self, i):
+        a, b = self.depth, self.depth + i
+        sa, sb = self._slot(a), self._slot(b)
+        self.slots[a], self.slots[b] = sb, sa
+        return []
+
+    def fist(self, f, size):
+        slot = self._slot(self.depth)
+        v = self._value(slot)
+        if slot[0] == "E":
+            ph = self.phys(slot[1])
+            return "%s_i%d_v(c, %s, c->st_exact[%s], (int64_t)c->st_bits[%s])" % (f, size, v, ph, ph)
+        if slot[0] == "I":
+            return "%s_i%d_v(c, %s, 1u, %s)" % (f, size, v, slot[2])
+        return "%s_i%d_v(c, %s, 0u, 0)" % (f, size, v)
+
+    def bstp(self, addr):
+        return ["wrbcd80(%s, %s);" % (addr, self.st(0))] + self.pop()
+
+    def whole_state(self):
+        raise X87Flush("the instruction reads or writes the whole x87 state")
+
+    def take_pre(self):
+        pre, self.pre = self.pre, []
+        return pre
+
+    def header(self):
+        """The run's opening line: TOP as the run found it, and its locals."""
+        line = "{   /* x87 run */ const unsigned x87t_ = c->fpu_top;"
+        if self.doubles:
+            line += " double %s;" % ", ".join(self.doubles)
+        if self.ints:
+            line += " int64_t %s;" % ", ".join(self.ints)
+        return line
+
+    def flush(self):
+        """The lines that leave the context as the per-instruction code would
+        have: entry contents read before anything is written."""
+        reads, writes = [], []
+        for p in sorted(self.slots):
+            slot = self.slots[p]
+            if slot == ("E", p):
+                continue
+            ph = self.phys(p)
+            if slot[0] == "P":
+                inner = slot[1]
+                if inner != ("E", p):
+                    writes.append("c->st[%s] = %s;" % (ph, self._value(inner)))
+                writes.append("c->st_exact[%s] = 0;" % ph)
+                writes.append("ftag_put(c, %s, FTAG_EMPTY);" % ph)
+            elif slot[0] == "E":
+                e = slot[1]
+                v = self._value(slot)
+                n = self.names[0]
+                self.names[0] += 1
+                pe = self.phys(e)
+                reads.append("const uint64_t x87b%d_ = c->st_bits[%s];" % (n, pe))
+                reads.append("const uint8_t x87x%d_ = c->st_exact[%s];" % (n, pe))
+                reads.append("const unsigned x87g%d_ = ftag_of(c, %s);" % (n, pe))
+                writes.append("c->st[%s] = %s;" % (ph, v))
+                writes.append("c->st_bits[%s] = x87b%d_;" % (ph, n))
+                writes.append("c->st_exact[%s] = x87x%d_;" % (ph, n))
+                writes.append("ftag_put(c, %s, x87g%d_);" % (ph, n))
+            elif slot[0] == "V":
+                writes.append("c->st[%s] = %s;" % (ph, slot[1]))
+                writes.append("c->st_exact[%s] = 0;" % ph)
+                writes.append("ftag_put(c, %s, ftag_classify(%s));" % (ph, slot[1]))
+            else:
+                writes.append("c->st[%s] = %s;" % (ph, slot[1]))
+                writes.append("c->st_bits[%s] = (uint64_t)%s;" % (ph, slot[2]))
+                writes.append("c->st_exact[%s] = 1;" % ph)
+                writes.append("ftag_put(c, %s, ftag_classify(%s));" % (ph, slot[1]))
+        if self.depth % 8:
+            writes.append("c->fpu_top = (x87t_ + %du) & 7u;" % (self.depth % 8))
+        return ["    " + l for l in self.take_pre() + reads + writes + ["(void)x87t_;"]] + ["}"]
+
+
+X87_CONTEXT = X87Context()
+
+#: Instructions an x87 run goes on across (X87_CACHE): they never read or
+#: write the x87 state and never leave the straight line. Anything else ends
+#: the run first.
+X87_PASS = frozenset((
+    "MOV", "MOVZX", "MOVSX", "LEA", "ADD", "ADC", "SUB", "SBB", "AND", "OR", "XOR",
+    "CMP", "TEST", "INC", "DEC", "NEG", "NOT", "SHL", "SAL", "SHR", "SAR", "ROL", "ROR",
+    "IMUL", "PUSH", "POP", "XCHG", "CDQ", "CWDE", "CBW", "CWD", "NOP", "BSWAP"))
+_X87_STATE = re.compile(r"fpu_|c->st|ST\(c|\bx87_|fstsw|fxam|recomp_")
+
+
+def x87_passes(ins, body):
+    """An x87 run may go on across this instruction's body."""
+    m = ins.mnem
+    if not (m in X87_PASS or m.startswith("SET") or m.startswith("CMOV")):
+        return False
+    return not any(_X87_STATE.search(line) for line in body)
+
+
 class Translator(object):
+    #: The open x87 run while one instruction is emitted into it (X87_CACHE),
+    #: and whether that instruction went through emit_x87.
+    x87 = None
+    x87_used = False
+
     def __init__(self, image, func_addrs, opts):
         self.image = image
         self.func_addrs = func_addrs      # set of all known function entry points
@@ -2960,12 +3589,48 @@ class Translator(object):
             if head:
                 out.append("    goto L_%08x;" % fn.addr)
         prologue = len(out)          # everything emitted so far is dispatch
+        # X87_CACHE: the open x87 run (X87Run) and the line its opening goes
+        # to, filled in when it ends.
+        run, run_at, x87_names = None, 0, [0]
+
+        def end_run():
+            nonlocal run
+            if run is not None:
+                tail = run.flush()
+                out[run_at] = "    " + run.header()
+                out.extend("    " + line for line in tail)
+                self.stats["_x87_run"] += 1
+                self.stats["_x87_run_insns"] += run.taken
+                run = None
+
         for i, ins in enumerate(fn.insns):
             if i in dead:
                 continue
             if ins.addr in labels:
+                end_run()
                 out.append("L_%08x: ;" % ins.addr)
-            body = self.emit(fn, i, live_out[i])
+            body = None
+            if X87_CACHE and ins.mnem.startswith("F"):
+                trial = run.clone() if run is not None else X87Run(x87_names)
+                self.x87, self.x87_used = trial, False
+                try:
+                    body = self.emit(fn, i, live_out[i])
+                except X87Flush:
+                    body = None
+                finally:
+                    self.x87 = None
+                if body is not None and self.x87_used:
+                    if run is None:
+                        run_at = len(out)
+                        out.append(None)
+                    run = trial
+                    run.taken += 1
+                else:
+                    end_run()
+            if body is None:
+                body = self.emit(fn, i, live_out[i])
+                if run is not None and not x87_passes(ins, body):
+                    end_run()
             for line in body:
                 out.append("    " + line)
             # An INT3 the listing ran into is MSVC's padding between
@@ -2973,12 +3638,14 @@ class Translator(object):
             # this body ends here rather than falling through into it.
             if (not fn.contiguous[i] and ins.mnem not in TERMINATORS
                     and ins.mnem != "INT3" and not self.never_returns(ins)):
+                end_run()
                 t = fn.fallthrough[i]
                 self.stats["_listing_gap"] += 1
                 self.notes.append(
                     "%08x: listing gap, %s falls through to %08x" % (ins.addr, ins.mnem, t))
                 for line in self.goto_target(fn, t, ins):
                     out.append("    " + line)
+        end_run()
         # A function whose last listed instruction is not a terminator falls
         # through into the next function.
         last_i = max(i for i in range(len(fn.insns)) if i not in dead)
@@ -3014,9 +3681,26 @@ class Translator(object):
             cached = cache_registers(out, prologue)
             if cached is not None:
                 out = cached
+                prologue += 1            # its declaration
                 self.stats["_reg_cache"] += 1
             else:
                 self.stats["_reg_cache_skipped"] += 1
+        if FLAG_CACHE:
+            cached = cache_flags(out, prologue)
+            if cached is not None:
+                out = cached
+                prologue += 1
+                self.stats["_flag_cache"] += 1
+            else:
+                self.stats["_flag_cache_skipped"] += 1
+        if XMM_CACHE:
+            cached = cache_xmm(out, prologue)
+            if cached is not None:
+                out = cached
+                prologue += 1
+                self.stats["_xmm_cache"] += 1
+            elif any("xmm" in line for line in out):
+                self.stats["_xmm_cache_skipped"] += 1
         out.append("}")
         if entries:
             out.append("void fn_%08x(X86 *c) { body_%08x(c, 0u); }" % (fn.addr, fn.addr))
@@ -4142,40 +4826,48 @@ class Translator(object):
         return ["c->mm[%d] = %s(c->mm[%d], %s);" % (dst.reg, fn, dst.reg, src(ops[1]))]
 
     def emit_x87(self, fn, ins, m, ops):
+        # The stack is the context's (X87Context) or a run's locals (X87Run,
+        # game.toml x87_cache); entry values a run loads go first.
+        b = self.x87 or X87_CONTEXT
+        self.x87_used = True
+        body = self._emit_x87(fn, ins, m, ops, b)
+        L = b.take_pre() + body
+        # A run moves registers without a line of code (FXCH, FLD ST(i)).
+        return L or [";"]
+
+    def _emit_x87(self, fn, ins, m, ops, b):
         L = []
-        st = lambda n: "ST(c, %d)" % n
-        # Writing a register goes through fset so its tag follows the value.
-        setst = lambda n, v: "fset(c, %d, %s);" % (n, v)
+        st = b.st
 
         if m == "FLD":
             if ops[0].kind == "st":
-                L.append("fpush_st(c, %d);" % ops[0].sti)
+                L += b.push_st(ops[0].sti)
             else:
-                L.append("fpush(c, %s);" % self.x87_mem_value(ops[0]))
+                L += b.push(self.x87_mem_value(ops[0]))
             return L
         if m == "FLD1":
-            return ["fpush(c, 1.0);"]
+            return b.push("1.0")
         if m == "FLDZ":
-            return ["fpush(c, 0.0);"]
+            return b.push("0.0")
         if m == "FLDPI":
-            return ["fpush(c, 3.14159265358979323846);"]
+            return b.push("3.14159265358979323846")
         if m == "FLDLN2":
-            return ["fpush(c, 0.69314718055994530942);"]
+            return b.push("0.69314718055994530942")
         if m == "FLDL2E":
-            return ["fpush(c, 1.44269504088896340736);"]
+            return b.push("1.44269504088896340736")
         if m == "FLDLG2":
-            return ["fpush(c, 0.30102999566398119521);"]
+            return b.push("0.30102999566398119521")
         if m == "FLDL2T":
-            return ["fpush(c, 3.32192809488736234787);"]
+            return b.push("3.32192809488736234787")
         if m == "FBSTP":
-            return ["wrbcd80(%s, fpop(c));" % addr_expr(ops[0])]
+            return b.bstp(addr_expr(ops[0]))
         if m == "FILD":
-            return ["fpush_int(c, %s);" % self.x87_signed_value(ops[0])]
+            return b.push_int(self.x87_signed_value(ops[0]))
 
         if m in ("FST", "FSTP"):
             if ops and ops[0].kind == "st":
                 if ops[0].sti != 0:
-                    L.append("fcopy(c, %d, 0);" % ops[0].sti)
+                    L += b.copy(ops[0].sti, 0)
             elif ops:
                 op = ops[0]
                 if op.size == 32:
@@ -4187,22 +4879,22 @@ class Translator(object):
                 else:
                     raise TranslateError("bad %s size" % m)
             if m == "FSTP":
-                L.append("fdrop(c);")
+                L += b.pop()
             return L
 
         if m in ("FIST", "FISTP", "FISTTP"):
             op = ops[0]
             f = "fistt" if m == "FISTTP" else "fist"
             if op.size == 16:
-                L.append("wr16(%s, (uint16_t)%s_i16(c));" % (addr_expr(op), f))
+                L.append("wr16(%s, (uint16_t)%s);" % (addr_expr(op), b.fist(f, 16)))
             elif op.size == 32:
-                L.append("wr32(%s, (uint32_t)%s_i32(c));" % (addr_expr(op), f))
+                L.append("wr32(%s, (uint32_t)%s);" % (addr_expr(op), b.fist(f, 32)))
             elif op.size == 64:
-                L.append("wr64(%s, (uint64_t)%s_i64(c));" % (addr_expr(op), f))
+                L.append("wr64(%s, (uint64_t)%s);" % (addr_expr(op), b.fist(f, 64)))
             else:
                 raise TranslateError("bad %s size" % m)
             if m in ("FISTP", "FISTTP"):
-                L.append("fdrop(c);")
+                L += b.pop()
             return L
 
         # arithmetic ------------------------------------------------------
@@ -4223,7 +4915,7 @@ class Translator(object):
             if len(ops) == 2:
                 d, s = ops[0].sti, ops[1].sti
                 lhs, rhs = (st(s), st(d)) if rev else (st(d), st(s))
-                L.append(setst(d, "fx87(c, %s)" % combine(lhs, o, rhs)))
+                L.extend(b.set(d, "fx87(c, %s)" % combine(lhs, o, rhs)))
             elif ops[0].kind == "st":
                 # Ghidra can print both D8 (ST0 destination) and DC (STi
                 # destination) as a single STi operand. Recover the direction
@@ -4235,12 +4927,12 @@ class Translator(object):
                     at += 1
                 d, s = (ops[0].sti, 0) if self.image.rd8(at) == 0xdc else (0, ops[0].sti)
                 lhs, rhs = (st(s), st(d)) if rev else (st(d), st(s))
-                L.append(setst(d, "fx87(c, %s)" % combine(lhs, o, rhs)))
+                L.extend(b.set(d, "fx87(c, %s)" % combine(lhs, o, rhs)))
             else:
                 v = (self.x87_mem_value(ops[0]))
                 L.append("double v_ = %s;" % v)
                 lhs, rhs = ("v_", st(0)) if rev else (st(0), "v_")
-                L.append(setst(0, "fx87(c, %s)" % combine(lhs, o, rhs)))
+                L.extend(b.set(0, "fx87(c, %s)" % combine(lhs, o, rhs)))
             return L
 
         if base:                             # FADDP/FSUBP/FMULP/FDIVP/...
@@ -4248,8 +4940,8 @@ class Translator(object):
             o = ARITH[base]
             d = ops[0].sti if ops else 1
             lhs, rhs = (st(0), st(d)) if rev else (st(d), st(0))
-            L.append(setst(d, "fx87(c, %s)" % combine(lhs, o, rhs)))
-            L.append("fdrop(c);")
+            L.extend(b.set(d, "fx87(c, %s)" % combine(lhs, o, rhs)))
+            L += b.pop()
             return L
 
         IARITH = {"FIADD": "+", "FISUB": "-", "FIMUL": "*", "FIDIV": "/",
@@ -4259,7 +4951,7 @@ class Translator(object):
             o = IARITH[m]
             L.append("double v_ = %s;" % self.x87_int_value(ops[0]))
             lhs, rhs = ("v_", st(0)) if rev else (st(0), "v_")
-            L.append(setst(0, "fx87(c, %s)" % combine(lhs, o, rhs)))
+            L.extend(b.set(0, "fx87(c, %s)" % combine(lhs, o, rhs)))
             return L
 
         # comparison ------------------------------------------------------
@@ -4276,28 +4968,29 @@ class Translator(object):
             L.append("%s(c, %s, %s);" % ("fucom" if m.startswith("FU") else "fcom",
                                          st(0), other))
             if m.endswith("P"):
-                L.append("fdrop(c);")
+                L += b.pop()
             return L
         if m in ("FCOMPP", "FUCOMPP"):
             L.append("%s(c, %s, %s);" % ("fucom" if m.startswith("FU") else "fcom",
                                          st(0), st(1)))
-            L.append("fdrop(c); fdrop(c);")
+            L += b.pop2()
             return L
         if m in ("FICOM", "FICOMP"):
             L.append("fcom(c, %s, %s);" % (st(0), self.x87_int_value(ops[0])))
             if m == "FICOMP":
-                L.append("fdrop(c);")
+                L += b.pop()
             return L
         if m in ("FCOMI", "FCOMIP", "FUCOMI", "FUCOMIP"):
             other = st(ops[-1].sti) if ops else st(1)
             L.append("%s(c, %s, %s);" % ("fucomi" if m.startswith("FU") else "fcomi",
                                          st(0), other))
             if m.endswith("IP"):
-                L.append("fdrop(c);")
+                L += b.pop()
             return L
         if m == "FTST":
             return ["fcom(c, %s, 0.0);" % st(0)]
         if m == "FXAM":
+            b.whole_state()
             return ["fxam(c);"]
 
         # transcendental / misc --------------------------------------------
@@ -4314,51 +5007,53 @@ class Translator(object):
                  "FCOS": "fx87_exact(c, recomp_libm_cos(%s))",
                  "FRNDINT": "fx87_exact(c, fround_cw(c, %s))"}
         if m in UNARY:
-            return [setst(0, UNARY[m] % st(0))]
+            return b.set(0, UNARY[m] % st(0))
         if m == "FPTAN":
             L.append("double v_ = %s;" % st(0))
-            L.append(setst(0, "fx87_exact(c, recomp_libm_tan(v_))"))
-            L.append("fpush(c, 1.0);")
+            L.extend(b.set(0, "fx87_exact(c, recomp_libm_tan(v_))"))
+            L += b.push("1.0")
             return L
         if m == "FSINCOS":
             L.append("double v_ = %s;" % st(0))
-            L.append(setst(0, "fx87_exact(c, recomp_libm_sin(v_))"))
-            L.append("fpush(c, fx87_exact(c, recomp_libm_cos(v_)));")
+            L.extend(b.set(0, "fx87_exact(c, recomp_libm_sin(v_))"))
+            L += b.push("fx87_exact(c, recomp_libm_cos(v_))")
             return L
         if m == "FSCALE":
-            return [setst(0, "fx87_exact(c, fscale(%s, %s))" % (st(0), st(1)))]
+            return b.set(0, "fx87_exact(c, fscale(%s, %s))" % (st(0), st(1)))
         if m == "FPATAN":
-            L.append(setst(1, "fx87_exact(c, recomp_libm_atan2(%s, %s))" % (st(1), st(0))))
-            L.append("fdrop(c);")
+            L.extend(b.set(1, "fx87_exact(c, recomp_libm_atan2(%s, %s))" % (st(1), st(0))))
+            L += b.pop()
             return L
         if m == "FYL2X":
-            L.append(setst(1, "fx87_exact(c, %s * recomp_libm_log2(%s))" % (st(1), st(0))))
-            L.append("fdrop(c);")
+            L.extend(b.set(1, "fx87_exact(c, %s * recomp_libm_log2(%s))" % (st(1), st(0))))
+            L += b.pop()
             return L
         if m == "FYL2XP1":
             # log2(x+1) loses every significant bit for small x; log1p keeps
             # them.  With ST(0) = 2^-54 and ST(1) = 1 the naive form returns 0.
-            L.append(setst(1, "fx87_exact(c, %s * recomp_libm_log1p(%s) / M_LN2)"
+            L.extend(b.set(1, "fx87_exact(c, %s * recomp_libm_log1p(%s) / M_LN2)"
                            % (st(1), st(0))))
-            L.append("fdrop(c);")
+            L += b.pop()
             return L
         if m == "F2XM1":
             # Likewise 2^x - 1: expm1(x * ln 2) is the same value without the
             # cancellation.
-            return [setst(0, "fx87_exact(c, recomp_libm_expm1(%s * M_LN2))" % st(0))]
+            return b.set(0, "fx87_exact(c, recomp_libm_expm1(%s * M_LN2))" % st(0))
         if m in ("FPREM", "FPREM1"):
-            return [setst(0, "fprem_common(c, %s, %s, %d)"
-                          % (st(0), st(1), 1 if m == "FPREM1" else 0))]
+            return b.set(0, "fprem_common(c, %s, %s, %d)"
+                         % (st(0), st(1), 1 if m == "FPREM1" else 0))
         if m == "FXTRACT":
             L.append("double v_ = %s;" % st(0))
-            L.append(setst(0, "fxtract_exponent(v_)"))
-            L.append("fpush(c, fxtract_significand(v_));")
+            L.extend(b.set(0, "fxtract_exponent(v_)"))
+            L += b.push("fxtract_significand(v_)")
             return L
         if m == "FDECSTP":
+            b.whole_state()
             # Both rotate TOP and clear C1.
             return ["c->fpu_top = (c->fpu_top - 1u) & 7u;",
                     "c->fpu_sw &= (uint16_t)~0x0200u;"]
         if m == "FINCSTP":
+            b.whole_state()
             return ["c->fpu_top = (c->fpu_top + 1u) & 7u;",
                     "c->fpu_sw &= (uint16_t)~0x0200u;"]
         if m == "FNOP":
@@ -4367,26 +5062,34 @@ class Translator(object):
             # Capstone renders D9 C9 with the implicit ST(0) present, as
             # `FXCH ST0,ST1`, where the listing writes `FXCH ST1`.  Taking
             # ops[0] there selects ST(0) and swaps the register with itself.
-            return ["fxch(c, %d);" % (ops[-1].sti if ops else 1)]
+            return b.xch(ops[-1].sti if ops else 1)
         if m in ("FNSTSW", "FSTSW"):
+            b.whole_state()
             if ops and ops[0].kind == "reg":
                 return ["c->r[0] = (c->r[0] & 0xffff0000u) | fstsw(c);"]
             return ["wr16(%s, fstsw(c));" % addr_expr(ops[0])]
         if m in ("FSTCW", "FNSTCW"):
+            b.whole_state()
             return ["wr16(%s, c->fpu_cw);" % addr_expr(ops[0])]
         if m == "FLDCW":
+            b.whole_state()
             return ["x87_set_cw(c, rd16(%s));" % addr_expr(ops[0])]
         if m == "FFREE":
             return [";"]
         if m in ("FSAVE", "FNSAVE"):
+            b.whole_state()
             return ["x87_fnsave(c, %s);" % addr_expr(ops[0])]
         if m == "FRSTOR":
+            b.whole_state()
             return ["x87_frstor(c, %s);" % addr_expr(ops[0])]
         if m in ("FINIT", "FNINIT"):
+            b.whole_state()
             return ["x87_finit(c);"]
         if m in ("FNSTENV", "FSTENV"):
+            b.whole_state()
             return ["x87_fnstenv(c, %s);" % addr_expr(ops[0])]
         if m == "FLDENV":
+            b.whole_state()
             return ["x87_fldenv(c, %s);" % addr_expr(ops[0])]
 
         raise TranslateError("unhandled x87 mnemonic %s" % m)
@@ -6123,12 +6826,17 @@ def main():
         lines = [l for l in body[1:] if l.strip()]
         # Host-only ownership bookkeeping does not execute a guest instruction
         # or modify its CPU. The first guest operation must still reach ADDR.
-        # REG_CACHE: loading the register locals does not touch the guest;
-        # RET_HINT: nor does taking the caller's continuation. They come in
-        # whichever order the passes put them.
+        # REG_CACHE: loading the register locals does not touch the guest,
+        # nor does copying the flags (FLAG_CACHE) or XMM registers (XMM_CACHE);
+        # RET_HINT: nor does taking the caller's continuation; X87_CACHE: nor
+        # does opening an x87 run (it reads TOP and declares its locals). They
+        # come in whichever order the passes put them.
         while lines and (lines[0].strip() == "uint64_t seh_mark_ = recomp_seh_frame_mark(c);"
                          or (lines[0].strip().startswith("uint32_t r") and "= c->r[" in lines[0])
-                         or lines[0].strip() == "const uint32_t ret_exp_ = c->ret_expect;"):
+                         or (lines[0].strip().startswith("uint32_t f") and "= c->eflags_" in lines[0])
+                         or (lines[0].strip().startswith("uint32_t x") and "_, c->xmm[" in lines[0])
+                         or lines[0].strip() == "const uint32_t ret_exp_ = c->ret_expect;"
+                         or lines[0].strip().startswith("{   /* x87 run */")):
             lines = lines[1:]
         if not lines:
             continue
@@ -6196,6 +6904,11 @@ def main():
     if missing_patches:
         raise TranslateError("instruction patches matched no instruction: " +
                              ", ".join("%08x" % a for a in missing_patches))
+
+    unknown_writers = sorted(VB_WRITERS - set(bodies))
+    if unknown_writers and not (args.only or args.as_module):
+        raise TranslateError("vb_writers names no translated function: " +
+                             ", ".join("%08x" % a for a in unknown_writers))
 
     # funcs.h ---------------------------------------------------------------
     with open(os.path.join(args.out, "funcs.h"), "w") as fh:
@@ -6337,7 +7050,10 @@ def main():
         path = os.path.join(args.out, "chunk_%03d.c" % nchunk)
         with open(path, "w") as fh:
             fh.write("/* generated by tools/recomp/translate.py -- do not edit */\n")
-            fh.write('#include "funcs.h"\n\n')
+            fh.write('#include "funcs.h"\n')
+            if any(fn.addr in VB_WRITERS for fn in group):
+                fh.write('#include "vb_store.h"\n')
+            fh.write("\n")
             for fn in group:
                 alt = sorted(entries_by_fn.get(fn.addr, ()))
                 # The range is where the instructions lie, not a code size: a
@@ -6347,7 +7063,10 @@ def main():
                          % (fn.name, len(fn.insns), fn.insns[0].addr,
                             fn.insns[-1].addr,
                             ("  entries: " + " ".join("%08x" % a for a in alt)) if alt else ""))
-                fh.write("\n".join(bodies[fn.addr]))
+                text = "\n".join(bodies[fn.addr])
+                if fn.addr in VB_WRITERS:
+                    text = VB_STORE.sub(r"vb_wr\1(", text)
+                fh.write(text)
                 fh.write("\n\n")
         chunks.append(path)
         nchunk += 1

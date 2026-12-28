@@ -42,8 +42,11 @@ struct GameSpec {
 // One GOG installer the app can install from ("installers").
 struct InstallerSpec {
     std::string id;
-    // What innoextract --gog-game-id reports for it.
+    // What innoextract --gog-game-id reports for it, the GOG.com product.
     std::string gog_id;
+    // The GOG Galaxy build its manifests describe, downloaded from GOG.com
+    // ("" for the newest).
+    std::string gog_build;
     // The install folder under the launcher's Games folder.
     std::string folder;
     LocalizedText title;

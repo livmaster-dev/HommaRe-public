@@ -49,6 +49,10 @@ OsThreadId os_thread_id_of(const OsThread *t);
 void *os_vm_reserve(size_t bytes); // NULL on failure
 // The same at exactly `at`, or NULL when the system puts it anywhere else.
 void *os_vm_reserve_at(void *at, size_t bytes);
+// The same memory mapped twice, at `at` and wherever *alias says: protecting
+// pages of one leaves the other writable. NULL where the system has no such
+// mapping; both are released with os_vm_release.
+void *os_vm_reserve_twice(void *at, size_t bytes, void **alias);
 void os_vm_release(void *p, size_t bytes);
 
 // ---------------------------------------------------------------------------
@@ -148,6 +152,11 @@ void os_write_stderr_raw(const char *s, size_t n);
 // Android the signal's default action instead (the system's crash report),
 // which returns to let the fault happen again.
 void os_fault_exit(int code);
+// A note host code leaves when a fault comes while it is somewhere it knows
+// (the Vulkan renderer, a pipeline in the driver's compiler): called from
+// the handler before the report, so it may use only async-signal-safe calls
+// (os_fd_*). One at a time; null to remove it.
+void os_set_fault_note(void (*note)(void));
 void os_exit_immediately(int code);
 
 // ---------------------------------------------------------------------------

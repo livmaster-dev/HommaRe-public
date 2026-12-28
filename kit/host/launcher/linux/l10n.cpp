@@ -148,7 +148,14 @@ void choose_language(const std::string &code) {
 
 std::string t(const char *key, const Args &args) {
     const auto &strings = catalog().strings;
+    // The desktop's own words (a distribution's innoextract, a file manager)
+    // are not Android's, which carries its innoextract in the APK; Android
+    // has a few of its own (".android").
+#ifdef __ANDROID__
+    auto it = strings.find(std::string(key) + ".android");
+#else
     auto it = strings.find(std::string(key) + ".linux");
+#endif
     if (it == strings.end())
         it = strings.find(key);
     if (it == strings.end())
@@ -222,6 +229,8 @@ std::string progress_of(int64_t done, int64_t total) {
 }
 
 std::string interrupted_detail(const std::string &setup) {
+    if (setup == "GOG.com") // a download from GOG.com (gog.h), resumed by downloading on
+        return t("gogInterruptedDetail");
     return t("interruptedDetail", {{"setup", setup.substr(setup.find_last_of('/') + 1)}});
 }
 

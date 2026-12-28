@@ -101,7 +101,13 @@ class VulkanDevice final : public Device {
     }
     // Submits `cb` on the device's queue, behind the transfers the device has
     // pending, so it runs before any command buffer committed after it.
-    bool submit_native(VkCommandBuffer cb, VkFence fence);
+    bool submit_native(std::vector<VkCommandBuffer> cbs, VkFence fence);
+    // Whether the queue has `fence` yet: before that it is neither polled nor
+    // waited for. wait_submitted() returns once it has everything posted.
+    bool native_submitted(VkFence fence);
+    void wait_submitted() {
+        drain_jobs();
+    }
     // A handle the presenter can sample for an image the caller owns and
     // keeps in VK_IMAGE_LAYOUT_GENERAL. destroy() on it forgets the handle
     // and leaves the image alone.
@@ -186,6 +192,7 @@ class VulkanDevice final : public Device {
         Tex tex;
         Buf buf;
         std::vector<uint64_t> waits;
+        bool spare = false; // an upload's staging, kept for the next one (spare_staging_)
     };
     struct Chain {
         void *window = nullptr; // SDL_Window*
@@ -201,6 +208,16 @@ class VulkanDevice final : public Device {
         std::unordered_map<uint64_t, uint32_t> acquired; // texture id -> image index
         std::unordered_map<uint64_t, VkSemaphore> acquired_wait;
         bool needs_recreate = false;
+        // The surface's transform when the swapchain was made. Android reports
+        // VK_SUBOPTIMAL_KHR on every present while it is not the identity the
+        // swapchain is made with (a landscape app on a portrait-native screen);
+        // the compositor rotates the picture, and making the swapchain again
+        // changes nothing, so that report alone is not taken as out of date.
+        VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        // The window's system surface is gone (Android takes it while the app
+        // is in the background or covered): the next acquire makes a new
+        // VkSurfaceKHR over the window, once the window has one again.
+        bool surface_lost = false;
         bool release = false; // release_drawable may use vkReleaseSwapchainImagesEXT
         double refresh = 1.0 / 60;
     };
@@ -232,7 +249,7 @@ class VulkanDevice final : public Device {
     void bind_descriptors(Cmd &c, VkPipelineBindPoint point);
     void destroy_tex(Tex &t);
     void destroy_buf(Buf &b);
-    void bury(Tex tex, Buf buf);         // mutex held
+    void bury(Tex tex, Buf buf, bool spare = false);         // mutex held
     void retire_graves(uint64_t cmd_id); // mutex held
 
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -283,7 +300,24 @@ class VulkanDevice final : public Device {
     void trace_tick(); // mutex held; prints and resets once a second
 
     std::mutex mutex_; // guards every table below
+    // The queue itself. A thread that submits or presents under it calls
+    // drain_jobs() first, so what was handed to the submitter goes before it.
     std::mutex queue_mutex_;
+    // vkQueueSubmit is a system call or more (a phone: ~0.3 ms a frame on the
+    // game's thread), and nothing it returns is needed at once: a thread of its
+    // own makes the calls, in the order they were posted.
+    struct QueueJob {
+        std::vector<VkCommandBuffer> cbs;
+        VkFence fence;
+    };
+    bool post_submit(std::vector<VkCommandBuffer> cbs, VkFence fence); // directly without the thread
+    void drain_jobs();                                   // never with mutex_ or queue_mutex_ held
+    void submit_loop();
+    std::mutex jobs_mutex_;
+    std::condition_variable jobs_cv_, jobs_idle_cv_;
+    std::deque<QueueJob> jobs_; // the front one stays while it is submitted
+    std::thread submitter_;
+    bool jobs_stop_ = false;
     uint64_t next_id_ = 1;
     std::unordered_map<uint64_t, Tex> textures_;
     std::unordered_map<uint64_t, Buf> buffers_;
@@ -291,6 +325,11 @@ class VulkanDevice final : public Device {
     // Submitted and not yet retired, in submission order (the reaper's queue).
     std::deque<Submission> submitted_;
     std::vector<Grave> graves_;
+    // Large uploads' staging buffers, kept once their copy retired: a texture
+    // filled whole every frame (the launcher's canvas, ~17 MB on a phone) took
+    // a fresh allocation each time. mutex_ held.
+    std::vector<Buf> spare_staging_;
+    void lay_to_rest(Grave &g);
     std::unordered_map<uint64_t, CommandStatus> retired_; // bounded: last 1024
     std::deque<uint64_t> retired_order_;
     // Retired buffers whose on_complete callbacks are still running, unlocked

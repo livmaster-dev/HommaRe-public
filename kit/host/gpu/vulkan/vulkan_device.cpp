@@ -6,6 +6,9 @@
 
 #include "../../../platform/os.h"
 
+#if defined(__linux__)
+#include <pthread.h>
+#endif
 #include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,12 +87,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::create() {
         inst_ext.push_back("VK_KHR_portability_enumeration");
         inst_flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
-    // SDL's offscreen driver (unattended runs on Linux) makes a headless
-    // surface; without the extension the presenter has nothing to draw to.
+    // Every window system's surface the loader offers; SDL makes the one its
+    // window needs (Android's for an Android window, the headless one for
+    // SDL's offscreen driver, an unattended run's on Linux).
     for (const char *s :
          {"VK_KHR_surface", "VK_EXT_metal_surface", "VK_KHR_win32_surface", "VK_KHR_xlib_surface",
-          "VK_KHR_xcb_surface", "VK_KHR_wayland_surface", "VK_EXT_headless_surface",
-          "VK_KHR_get_physical_device_properties2",
+          "VK_KHR_xcb_surface", "VK_KHR_wayland_surface", "VK_KHR_android_surface",
+          "VK_EXT_headless_surface", "VK_KHR_get_physical_device_properties2",
           // What VK_EXT_swapchain_maintenance1 needs (release_drawable).
           "VK_KHR_get_surface_capabilities2", "VK_EXT_surface_maintenance1"})
         if (has_inst(s))
@@ -198,6 +202,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::create() {
     f2.features.largePoints = base.largePoints;
     // What the Direct3D 9 renderer uses when the device has it.
     f2.features.textureCompressionBC = base.textureCompressionBC;
+    f2.features.textureCompressionASTC_LDR = base.textureCompressionASTC_LDR;
     f2.features.independentBlend = base.independentBlend;
     f2.features.fillModeNonSolid = base.fillModeNonSolid;
     f2.features.occlusionQueryPrecise = base.occlusionQueryPrecise;
@@ -285,6 +290,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::create() {
     if (!d->init_pipeline_layout())
         return nullptr;
     d->reaper_ = std::thread([p = d.get()] { p->reap_loop(); });
+    // RECOMP_GPU_SUBMIT_THREAD=0/1: whether a thread of its own submits.
+    const char *own = recomp_env("GPU_SUBMIT_THREAD");
+#ifdef __ANDROID__
+    const bool submit_thread = !(own && *own == '0');
+#else
+    const bool submit_thread = own && *own == '1';
+#endif
+    if (submit_thread)
+        d->submitter_ = std::thread([p = d.get()] { p->submit_loop(); });
     return d;
 }
 
@@ -303,6 +317,13 @@ VulkanDevice::~VulkanDevice() {
     }
     if (reaper_.joinable())
         reaper_.join();
+    {
+        std::lock_guard lock(jobs_mutex_);
+        jobs_stop_ = true;
+        jobs_cv_.notify_all();
+    }
+    if (submitter_.joinable())
+        submitter_.join(); // after everything posted
     vkDeviceWaitIdle(device_);
     for (auto &[id, c] : swapchains_) {
         for (auto &[tid, idx] : c->acquired)
@@ -326,6 +347,9 @@ VulkanDevice::~VulkanDevice() {
         destroy_tex(g.tex);
         destroy_buf(g.buf);
     }
+    for (Buf &b : spare_staging_)
+        destroy_buf(b);
+    spare_staging_.clear();
     if (dummy_buffer_.buffer) {
         vkDestroyBuffer(device_, dummy_buffer_.buffer, nullptr);
         vkFreeMemory(device_, dummy_buffer_.memory, nullptr);
@@ -447,6 +471,7 @@ void VulkanDevice::one_shot_end_wait(VkCommandBuffer cb) {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
+    drain_jobs();
     {
         std::lock_guard lock(queue_mutex_);
         vkResetFences(device_, 1, &transfer_fence_);
@@ -574,17 +599,31 @@ void VulkanDevice::destroy_buf(Buf &b) {
     b = Buf{};
 }
 
-void VulkanDevice::bury(Tex tex, Buf buf) {
+// An upload's staging this large is kept for the next upload, a few of them.
+static constexpr uint64_t kSpareStagingMin = uint64_t(1) << 20;
+static constexpr size_t kSpareStagingMax = 3;
+
+void VulkanDevice::lay_to_rest(Grave &g) {
+    destroy_tex(g.tex);
+    if (g.spare && g.buf.buffer && spare_staging_.size() < kSpareStagingMax) {
+        spare_staging_.push_back(g.buf);
+        g.buf = Buf{};
+        return;
+    }
+    destroy_buf(g.buf);
+}
+
+void VulkanDevice::bury(Tex tex, Buf buf, bool spare) {
     Grave g;
     g.tex = tex;
     g.buf = buf;
+    g.spare = spare && !tex.image && buf.bytes >= kSpareStagingMin && buf.map;
     for (auto &[id, c] : recording_)
         g.waits.push_back(id);
     for (auto &s : submitted_)
         g.waits.push_back(s.id);
     if (g.waits.empty()) {
-        destroy_tex(g.tex);
-        destroy_buf(g.buf);
+        lay_to_rest(g);
         return;
     }
     graves_.push_back(std::move(g));
@@ -595,8 +634,7 @@ void VulkanDevice::retire_graves(uint64_t cmd_id) {
         auto &w = graves_[i].waits;
         w.erase(std::remove(w.begin(), w.end(), cmd_id), w.end());
         if (w.empty()) {
-            destroy_tex(graves_[i].tex);
-            destroy_buf(graves_[i].buf);
+            lay_to_rest(graves_[i]);
             graves_[i] = std::move(graves_.back());
             graves_.pop_back();
         } else {
@@ -629,10 +667,22 @@ bool VulkanDevice::upload(Texture tex, Region region, const void *bytes, int pit
     // pending transfer buffer, so the shared staging cannot be reused yet.
     // The graveyard frees it once that buffer has retired.
     Buf staging;
-    staging.bytes = total;
-    if (!make_host_buffer(*this, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging.buffer,
-                          &staging.memory, &staging.map))
-        return false;
+    if (total >= kSpareStagingMin) {
+        // A kept one that fits and is not far larger.
+        std::lock_guard lock(mutex_);
+        for (size_t i = 0; i < spare_staging_.size(); ++i)
+            if (spare_staging_[i].bytes >= total && spare_staging_[i].bytes <= total * 2) {
+                staging = spare_staging_[i];
+                spare_staging_.erase(spare_staging_.begin() + ptrdiff_t(i));
+                break;
+            }
+    }
+    if (!staging.buffer) {
+        staging.bytes = total;
+        if (!make_host_buffer(*this, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging.buffer,
+                              &staging.memory, &staging.map))
+            return false;
+    }
     for (int y = 0; y < region.h; ++y)
         memcpy(static_cast<uint8_t *>(staging.map) + y * row,
                static_cast<const uint8_t *>(bytes) + uint64_t(y) * pitch, size_t(row));
@@ -652,7 +702,7 @@ bool VulkanDevice::upload(Texture tex, Region region, const void *bytes, int pit
     vkCmdCopyBufferToImage(p->buffer, staging.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     pending_dirty_ = true;
     std::lock_guard lock(mutex_);
-    bury(Tex{}, staging);
+    bury(Tex{}, staging, true);
     return true;
 }
 
@@ -765,19 +815,76 @@ Texture VulkanDevice::import_image(VkImage image, VkImageView view, const Textur
     return {id};
 }
 
-bool VulkanDevice::submit_native(VkCommandBuffer cb, VkFence fence) {
+bool VulkanDevice::submit_native(std::vector<VkCommandBuffer> cbs, VkFence fence) {
     if (failed_)
         return false;
     flush_pending();
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cb;
-    std::lock_guard lock(queue_mutex_);
-    if (vkQueueSubmit(queue_, 1, &si, fence) != VK_SUCCESS) {
+    if (!post_submit(std::move(cbs), fence)) {
         fail("native submit failed");
         return false;
     }
     return true;
+}
+
+bool VulkanDevice::native_submitted(VkFence fence) {
+    if (!submitter_.joinable())
+        return true;
+    std::lock_guard lock(jobs_mutex_);
+    for (const QueueJob &job : jobs_)
+        if (job.fence == fence)
+            return false;
+    return true;
+}
+
+bool VulkanDevice::post_submit(std::vector<VkCommandBuffer> cbs, VkFence fence) {
+    if (submitter_.joinable()) {
+        std::lock_guard lock(jobs_mutex_);
+        jobs_.push_back({std::move(cbs), fence});
+        jobs_cv_.notify_one();
+        return true;
+    }
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = (uint32_t)cbs.size();
+    si.pCommandBuffers = cbs.data();
+    std::lock_guard lock(queue_mutex_);
+    return vkQueueSubmit(queue_, 1, &si, fence) == VK_SUCCESS;
+}
+
+void VulkanDevice::drain_jobs() {
+    if (!submitter_.joinable())
+        return;
+    std::unique_lock lock(jobs_mutex_);
+    jobs_idle_cv_.wait(lock, [this] { return jobs_.empty(); });
+}
+
+void VulkanDevice::submit_loop() {
+#if defined(__linux__)
+    pthread_setname_np(pthread_self(), "vk submit");
+#endif
+    std::unique_lock lock(jobs_mutex_);
+    for (;;) {
+        jobs_cv_.wait(lock, [this] { return jobs_stop_ || !jobs_.empty(); });
+        if (jobs_.empty())
+            return;
+        const QueueJob &job = jobs_.front(); // stays in place while others are added behind it
+        lock.unlock();
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = (uint32_t)job.cbs.size();
+        si.pCommandBuffers = job.cbs.data();
+        {
+            std::lock_guard queue(queue_mutex_);
+            if (vkQueueSubmit(queue_, 1, &si, job.fence) != VK_SUCCESS) {
+                fail("queue submit failed");
+                // Whoever waits for the fence is let go: a lost device ends
+                // the wait by itself, anything else by an empty submit.
+                vkQueueSubmit(queue_, 0, nullptr, job.fence);
+            }
+        }
+        lock.lock();
+        jobs_.pop_front();
+        if (jobs_.empty())
+            jobs_idle_cv_.notify_all();
+    }
 }
 
 // ----------------------------------------------------------------- buffers
@@ -1010,7 +1117,11 @@ void VulkanDevice::submit_cmd(uint64_t id, std::unique_ptr<Cmd> c) {
     }
     VkResult r;
     const double t0 = trace_ ? now_seconds() : 0;
-    {
+    if (submitter_.joinable() && !c->presents && !c->wait_semaphore && !c->signal_semaphore) {
+        vkResetFences(device_, 1, &c->fence);
+        r = post_submit({c->buffer}, c->fence) ? VK_SUCCESS : VK_ERROR_DEVICE_LOST;
+    } else {
+        drain_jobs();
         std::lock_guard lock(queue_mutex_);
         vkResetFences(device_, 1, &c->fence);
         r = vkQueueSubmit(queue_, 1, &si, c->fence);
@@ -1066,6 +1177,7 @@ void VulkanDevice::reap_loop() {
         }
         VkFence fence = submitted_.front().cmd->fence;
         lock.unlock();
+        drain_jobs(); // the queue has the fence before anyone waits for it
         VkResult r = vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX);
         lock.lock();
         if (submitted_.empty() || submitted_.front().cmd->fence != fence)
@@ -1169,6 +1281,7 @@ CommandStatus VulkanDevice::status(CommandBuffer cb) {
 // meanwhile: the wait now holds the queue as a submit does. Not with mutex_
 // held: queue_present takes mutex_ inside queue_mutex_.
 void VulkanDevice::queue_idle() {
+    drain_jobs();
     std::lock_guard lock(queue_mutex_);
     vkQueueWaitIdle(queue_);
 }

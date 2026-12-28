@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="send_logs">Send logs</string>
+    <string name="send_logs_long">Send logs for a bug report</string>
+</resources>

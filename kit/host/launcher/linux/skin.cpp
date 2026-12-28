@@ -57,12 +57,23 @@ const TexInfo kTextures[] = {
      false, false},
     {"checkOn", "UI/GameOptions/Templates/CheckBox/Button_1_Normal.(Texture).dds", 0, 0, 27, 25,
      false, false},
+    {"sheet", "UI/MainMenu2/ChangeProfile/ChangeProfile.(Texture).dds", 2, 1, 497, 463, true,
+     false},
+    {"goldButton",
+     "Textures/Interface/FortHill/CreatureCountHolder/Button/BackgroundYellow.(Texture).dds", 0, 0,
+     58, 34, true, false},
+    {"goldButtonPushed",
+     "Textures/Interface/FortHill/CreatureCountHolder/Button/BackgroundYellowPressed.(Texture).dds",
+     0, 0, 58, 34, true, false},
+    {"field", "UI/GameOptions/Templates/ComboBox/Combo.(Texture).dds", 0, 0, 201, 33, true, false},
+    {"frame", "Textures/MissionObjectives/QuestName/QuestName/Normal.dds", 0, 0, 311, 45, true,
+     false},
 };
 static_assert(sizeof kTextures / sizeof kTextures[0] == size_t(Tex::Count),
               "a TexInfo for every Tex");
 
 // The bake's version: a change to decoding makes older bakes stale.
-const char *const kCacheVersion = "linux-1";
+const char *const kCacheVersion = "linux-2"; // 2: the square layout's pieces
 
 uint16_t u16(const uint8_t *p) {
     return uint16_t(p[0] | p[1] << 8);

@@ -60,6 +60,7 @@
 /* native/phone_layout_table.h: no wait button in a battle. */
 #define HOMM5_PHONE_LAYOUT_HOF 1
 #define HOMM5_SCREEN_SPAN hof_screen_span
+#define HOMM5_SCREEN_SPAN_Y hof_screen_span_y /* and down, on a screen taller than 4:3 */
 #define HOMM5_STRETCH_ROOTS 1
 /* A battle's stack counter (native/hof_screen.c hof_counter_window). */
 #define HOMM5_COUNTER_WINDOW hof_counter_window
@@ -705,3 +706,13 @@
 #define SW_HERO_SKILLS 0x90
 #define SW_SKILL_COUNT 172
 
+/* The battle's reachable cells (native/battle_area.c). */
+#define HOMM5_AREA_FN_PASS fn_007f9870
+#define HOMM5_AREA_FN_OCCUPANCY fn_00bc5520
+#define HOMM5_AREA_OCCUPANCY_ARGS 3
+#define HOMM5_AREA_FN_SETUP fn_00bf8030
+#define HOMM5_AREA_SETUP_ARGS 1
+#define HOMM5_AREA_FN_FLOOD fn_00bf9ce0
+#define HOMM5_AREA_FN_DONE fn_00bf8470
+#define HOMM5_AREA_DONE 0x00bf8470
+#define HOMM5_AREA_ALLOC 0x0060de10

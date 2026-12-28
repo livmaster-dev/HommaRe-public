@@ -66,7 +66,7 @@ void NS_MSGBOX_SETUP_ORIG(X86 *c);
 /* 007c9d90 (an expansion's own address): thiscall (box; id, byte yes/no, wstr* title, wstr* text,
  * notify*, byte esc), RET 0x18. */
 void homm5_msgbox_setup(X86 *c) {
-    if (!ns_screens_on()) { /* the game's own boxes: nothing to keep */
+    if (!ns_screens_chosen()) { /* the game's own boxes: nothing to keep */
         NS_MSGBOX_SETUP_ORIG(c);
         return;
     }

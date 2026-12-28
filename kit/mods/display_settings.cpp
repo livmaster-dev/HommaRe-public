@@ -35,6 +35,8 @@ std::atomic<int> classic{0}, scale{0}, wide{1}, fps{0}, overlay{0}, textures{1},
 std::atomic<int> energy_pref{0}, idle_pref{0};
 // host.display/render_quality (mods_render_fraction): 0 automatic .. 4 performance.
 std::atomic<int> render_pref{0};
+// host.display/shadows (mods_shadow_quality): 0 the game's own .. 2 soft and detailed.
+std::atomic<int> shadow_pref{0};
 int scene_w = 0, scene_h = 0; // guest baton only
 // -1 not reported (no renderer), 0 empty, 1 replacement textures, 2 terrain detail only
 std::atomic<int> pack_contents{-1};
@@ -130,6 +132,12 @@ void mods_display_init() {
         int64_t value = 0;
         mods_settings_get(MODS_OWNER_RUNTIME, "render_quality", &value);
         render_pref = int(std::clamp<int64_t>(value, 0, 4));
+    }
+    {
+        mods_settings_declare(MODS_OWNER_RUNTIME, "host.display", "shadows", "shadows", POP_SETTING_INT, 0, 0, 2);
+        int64_t value = 0;
+        mods_settings_get(MODS_OWNER_RUNTIME, "shadows", &value);
+        shadow_pref = int(std::clamp<int64_t>(value, 0, 2));
     }
     if (modes.empty())
         desired[DISPLAY_RENDERING] = 0;
@@ -319,6 +327,10 @@ extern "C" int mods_energy_saving() {
         }
     }
     return energy_saving.load(std::memory_order_relaxed);
+}
+
+extern "C" int mods_shadow_quality() {
+    return shadow_pref.load();
 }
 
 extern "C" int mods_render_quality() {

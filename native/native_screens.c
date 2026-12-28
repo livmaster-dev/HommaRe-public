@@ -68,7 +68,7 @@ static int switched_off(void) {
     return 1;
 }
 
-static int screens_on(void) {
+static int screens_chosen(void) {
     static int on = -1;
     if (on > 0 && switched_off())
         return 0;
@@ -77,8 +77,9 @@ static int screens_on(void) {
         int64_t chosen = 0;
         if (v && *v)
             on = *v == '1';
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-        else /* only iOS has the native views (platform_ui_ios.mm) */
+#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+        else /* iOS (SwiftUI, platform_ui_ios.mm) and Android (Compose,
+                platform_ui_desktop.cpp) have the native views */
             on = mods_settings_file_get("host.ui/native_menus", &chosen) && chosen == 1;
 #else
         else
@@ -96,6 +97,30 @@ static int screens_on(void) {
     return on;
 }
 
+/* Whether the window now is one for them. On an Android phone whose phone
+ * interface goes by the screen (host.ui/phone_interface 1, "Auto") a foldable's
+ * opened screen has the game's own menus, as it has the game's own layout
+ * (native/phone_layout.c), and its closed one ours; it changes as the phone
+ * folds, a screen being up or not. */
+static int screens_fit(void) {
+#ifdef __ANDROID__
+    static int by_form = -1;
+    if (by_form < 0) {
+        const char *phone = getenv("RECOMP_ANDROID_PHONE"); /* RecompActivity.phoneDevice */
+        int64_t how = 1;
+        mods_settings_file_get("host.ui/phone_interface", &how);
+        by_form = phone && *phone == '1' && how == 1 && !getenv("RECOMP_NATIVE_SCREENS");
+    }
+    return !by_form || host_display_phone();
+#else
+    return 1;
+#endif
+}
+
+static int screens_on(void) {
+    return screens_chosen() && screens_fit();
+}
+
 int ns_trace(void) {
     static int on = -1;
     if (on < 0)
@@ -109,8 +134,8 @@ static int64_t now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-int ns_screens_on(void) {
-    return screens_on();
+int ns_screens_chosen(void) {
+    return screens_chosen();
 }
 
 /* ---------------------------------------------- between the two threads -- */
@@ -155,8 +180,8 @@ enum { STALE_MS = 5000 };
  * (skill_wheel.c) into its document, or leaves it shut where the game has no
  * wheel (a battle, a menu). The view reads the tables, texts and icons from
  * the install's paks itself. While it is open it stands in for the screens'
- * document, whether or not the native menus are on (iOS and the Mac: no
- * other platform draws it), and its serials (high bit set) never meet
+ * document, whether or not the native menus are on (iOS, the Mac and
+ * Android: no other platform draws it), and its serials (high bit set) never meet
  * theirs, so a screen's document under it is sent again once it closes.
  * Under g_lock. */
 static int g_wheel_asked;
@@ -165,7 +190,7 @@ static unsigned g_wheel_serial = 0x80000000u;
 static char g_wheel_doc[2048];
 
 static int wheel_platform(void) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
     return 1;
 #else
     return 0;
@@ -1064,8 +1089,11 @@ static int draw_hook(X86 *c, uint32_t part) {
         wheel_step(c);
     if (SCREEN_COUNT > 0 && screens_on() && ns_trace())
         trace_top();
-    if (SCREEN_COUNT == 0 || !screens_on())
+    if (SCREEN_COUNT == 0 || !screens_on()) {
+        if (g_doc_shown) /* the phone was opened with one of ours up */
+            withdraw();
         return 0;
+    }
     /* A game question up (a message box, in the top screen's root): the
      * native popup, read once a frame: by the box's own draw, which is then
      * not drawn, or, when the top screen is native and its root not drawn,

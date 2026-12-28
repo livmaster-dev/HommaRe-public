@@ -28,6 +28,9 @@
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include <time.h>
@@ -828,6 +831,33 @@ void *os_vm_reserve_at(void *at, size_t bytes) {
     }
     return p;
 }
+void *os_vm_reserve_twice(void *at, size_t bytes, void **alias) {
+    *alias = nullptr;
+#if defined(__linux__) && defined(SYS_memfd_create)
+    // The system call: bionic's memfd_create needs API 30.
+    const int fd = (int)syscall(SYS_memfd_create, "guest-memory", 1u /* MFD_CLOEXEC */);
+    if (fd < 0)
+        return nullptr;
+    void *p = MAP_FAILED, *q = MAP_FAILED;
+    if (ftruncate(fd, (off_t)bytes) == 0) {
+        p = mmap(at, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        q = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    }
+    close(fd);
+    if (p == at && q != MAP_FAILED) {
+        *alias = q;
+        return p;
+    }
+    if (p != MAP_FAILED)
+        munmap(p, bytes);
+    if (q != MAP_FAILED)
+        munmap(q, bytes);
+#else
+    (void)at;
+    (void)bytes;
+#endif
+    return nullptr;
+}
 void os_vm_release(void *p, size_t bytes) {
     munmap(p, bytes);
 }
@@ -1070,6 +1100,7 @@ int os_exe_path(char *buf, size_t cap) {
 }
 
 static OsFaultFn g_fault_fn = nullptr;
+static void (*volatile g_fault_note)(void) = nullptr;
 static int g_fault_sig = 0;
 // The signal may have come from kill or sigqueue, not from an instruction:
 // nothing faults again on return, so the default action has to be raised.
@@ -1081,12 +1112,13 @@ static bool g_fault_sent = false;
 // What the signals did before (on Android the system's crash reporter,
 // debuggerd's handler, which bionic installs in every process).
 static struct sigaction g_fault_before[3];
-// The read end of the pipe the host log goes through, when a reader thread
-// copies it to a file (the iOS app's log: Library/Caches/host.log). A fault
-// report written to the pipe and followed at once by the exit is lost with
-// whatever the reader had not taken yet; os_fault_exit waits for it first.
-// Read from RECOMP_HOST_LOG_PIPE_FD at install, so a game module's copy of
-// this file (its own statics) knows the base app's pipe too.
+// The read end of the pipe the host log goes through, when a host has a
+// reader thread copy it to a file. A fault report written to the pipe and
+// followed at once by the exit is lost with whatever the reader had not taken
+// yet; os_fault_exit waits for it first. Read from RECOMP_HOST_LOG_PIPE_FD at
+// install, so a game module's copy of this file (its own statics) knows the
+// base app's pipe too. The iOS app no longer sets it: its stderr is the log
+// file itself (platform_ui_ios.mm tee_log_to_file).
 static int g_fault_log_pipe = -1;
 
 static void fault_write_hex(uint64_t v) {
@@ -1178,6 +1210,8 @@ static void fault_trampoline(int sig, siginfo_t *info, void *context) {
 #if defined(__APPLE__)
     g_fault_sent = g_fault_sent || (sig != SIGABRT && info && !info->si_addr);
 #endif
+    if (g_fault_note)
+        g_fault_note();
     fault_host_place(sig, info, context);
     g_fault_fn(what);
 }
@@ -1194,6 +1228,10 @@ int os_install_fault_handlers(OsFaultFn fn) {
     if (const char *fd = getenv("RECOMP_HOST_LOG_PIPE_FD"))
         g_fault_log_pipe = atoi(fd) > 0 ? atoi(fd) : -1;
     return 1;
+}
+
+void os_set_fault_note(void (*note)(void)) {
+    g_fault_note = note;
 }
 
 // Lets the log's reader thread take what the fault report put in the pipe

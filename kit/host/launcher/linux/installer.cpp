@@ -755,6 +755,8 @@ bool InstallMarker::read(const std::string &root, InstallMarker *out) {
             if (g.type == controls::Json::String)
                 m.games.push_back(g.s);
     m.helper_pid = int64_t(j.num("helperPid", 0));
+    if (const controls::Json *g = j.get("gog"); g && g->type == controls::Json::Object)
+        m.gog = Gog{g->str("product", ""), g->str("build", ""), g->str("language", "")};
     if (m.installer.empty() || m.setup.empty())
         return false;
     *out = std::move(m);
@@ -772,6 +774,13 @@ bool InstallMarker::write(const std::string &root) const {
     j.set("games", list);
     if (helper_pid > 0)
         j.set("helperPid", controls::Json::number(double(helper_pid)));
+    if (gog) {
+        controls::Json g = controls::Json::object();
+        g.set("product", controls::Json::string(gog->product));
+        g.set("build", controls::Json::string(gog->build));
+        g.set("language", controls::Json::string(gog->language));
+        j.set("gog", g);
+    }
     return write_all(join(root, kName), controls::json_write(j));
 }
 

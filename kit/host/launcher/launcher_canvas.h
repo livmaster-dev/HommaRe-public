@@ -5,6 +5,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <functional>
 #include <vector>
 
 namespace launcher {
@@ -51,6 +52,19 @@ class Canvas {
     const uint8_t *pixels() const {
         return px_.data();
     }
+    // All the pixels kept aside, and put back (false when the size differs).
+    void save(std::vector<uint8_t> &out) const {
+        out = px_;
+    }
+    bool bgra() const {
+        return bgra_;
+    }
+    bool restore(const std::vector<uint8_t> &in) {
+        if (in.size() != px_.size())
+            return false;
+        px_ = in;
+        return true;
+    }
     void clear(Color c);
     void fill(Rect r, Color c);
     void frame(Rect r, int thickness, Color c);
@@ -96,11 +110,17 @@ class Canvas {
     void radial(Rect area, float cx, float cy, float radius, Color inner, Color outer);
     // A box blur of what `r` holds, three passes (near a Gaussian).
     void blur(Rect r, int radius);
+    // fn(first, end) over the rows [y0, y1) in bands on a few threads, this
+    // one too; returns when all are done. Each band must write its own rows
+    // only, and draw nothing larger than a few rows itself.
+    static void parallel_rows(int y0, int y1, const std::function<void(int, int)> &fn);
 
   private:
     void put(int x, int y, Color c);
     // Premultiplied (r, g, b, a) in canvas order over the pixel, or added.
     void blend_px(uint8_t *p, int r, int g, int b, int a, Blend blend);
+    void blend_run(uint8_t *out, int n, int r, int g, int b, int a);
+    static const Image *scaled(const Image &img, Rect src, int w, int h);
     int w_ = 0, h_ = 0;
     bool bgra_ = true;
     Rect clip_;

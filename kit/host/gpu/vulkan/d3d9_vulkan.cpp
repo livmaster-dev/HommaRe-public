@@ -16,10 +16,13 @@
 #include "../../../dx/d3d9_glsl.h"
 #include "../../../dx/d3d9_shader.h"
 #include "../../../dx/host_d9.h"
+#include "../../../platform/ab_phase.h"
 #include "../../../platform/os.h"
+#include "../../../runtime/display_seam.h"
 #include "../../present.h"
 #include "../d3d9_backend.h"
 #include "../d3d9_common.h"
+#include "../dxt_astc.h"
 
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
@@ -28,6 +31,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
 #include <cstring>
 #include <ctime>
 #include <deque>
@@ -38,11 +42,194 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 bool log_once(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 namespace {
+
+// ---- the split frame's upscaler: Snapdragon Game Super Resolution 1 ---------
+// Qualcomm's SGSR 1 mobile shader (third_party/sgsr: sgsr1_shader_mobile.frag,
+// BSD-3-Clause, Copyright (c) 2025 Qualcomm Innovation Center, Inc.), as
+// Vulkan GLSL: the viewport in a push constant, the sampler in set 0, the
+// gather component a constant, no precision on constructors. RGBA mode (green as luma), its own threshold
+// and sharpness. A full-screen triangle draws it.
+const char *const kUpscaleVertex = R"(#version 450
+layout(location = 0) out highp vec4 in_TEXCOORD0;
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    in_TEXCOORD0 = vec4(p, 0.0, 0.0);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+const char *const kCopyPixel = R"(#version 450
+layout(set = 0, binding = 0) uniform highp sampler2D source;
+layout(location = 0) out highp vec4 color;
+void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
+)";
+
+const char *const kUpscalePixel = R"(#version 450
+precision mediump float;
+precision highp int;
+#define OperationMode 1
+#define EdgeThreshold 8.0/255.0
+#define EdgeSharpness 2.0
+layout(push_constant) uniform Viewport { highp vec4 ViewportInfo; };
+layout(set = 0, binding = 0) uniform mediump sampler2D ps0;
+layout(location = 0) in highp vec4 in_TEXCOORD0;
+layout(location = 0) out vec4 out_Target0;
+
+float fastLanczos2(float x)
+{
+	float wA = x-4.0;
+	float wB = x*wA-wA;
+	wA *= wA;
+	return wB*wA;
+}
+vec2 weightY(float dx, float dy,float c, float std)
+{
+	float x = ((dx*dx)+(dy* dy))* 0.55 + clamp(abs(c)*std, 0.0, 1.0);
+	float w = fastLanczos2(x);
+	return vec2(w, w * c);
+}
+
+void main()
+{
+	const int mode = OperationMode;
+	float edgeThreshold = EdgeThreshold;
+	float edgeSharpness = EdgeSharpness;
+
+	vec4 color;
+	color.xyz = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyz;
+
+	highp vec2 imgCoord = ((in_TEXCOORD0.xy*ViewportInfo.zw)+vec2(-0.5,0.5));
+	highp vec2 imgCoordPixel = floor(imgCoord);
+	highp vec2 coord = (imgCoordPixel*ViewportInfo.xy);
+	vec2 pl = (imgCoord+(-imgCoordPixel));
+	vec4  left = textureGather(ps0,coord, mode);
+
+	float edgeVote = abs(left.z - left.y) + abs(color[mode] - left.y)  + abs(color[mode] - left.z) ;
+	if(edgeVote > edgeThreshold)
+	{
+		coord.x += ViewportInfo.x;
+
+		vec4 right = textureGather(ps0,coord + vec2(ViewportInfo.x, 0.0), mode);
+		vec4 upDown;
+		upDown.xy = textureGather(ps0,coord + vec2(0.0, -ViewportInfo.y),mode).wz;
+		upDown.zw  = textureGather(ps0,coord+ vec2(0.0, ViewportInfo.y), mode).yx;
+
+		float mean = (left.y+left.z+right.x+right.w)*0.25;
+		left = left - vec4(mean);
+		right = right - vec4(mean);
+		upDown = upDown - vec4(mean);
+		color.w =color[mode] - mean;
+
+		float sum = (((((abs(left.x)+abs(left.y))+abs(left.z))+abs(left.w))+(((abs(right.x)+abs(right.y))+abs(right.z))+abs(right.w)))+(((abs(upDown.x)+abs(upDown.y))+abs(upDown.z))+abs(upDown.w)));
+		float std = 2.181818/sum;
+
+		vec2 aWY = weightY(pl.x, pl.y+1.0, upDown.x,std);
+		aWY += weightY(pl.x-1.0, pl.y+1.0, upDown.y,std);
+		aWY += weightY(pl.x-1.0, pl.y-2.0, upDown.z,std);
+		aWY += weightY(pl.x, pl.y-2.0, upDown.w,std);
+		aWY += weightY(pl.x+1.0, pl.y-1.0, left.x,std);
+		aWY += weightY(pl.x, pl.y-1.0, left.y,std);
+		aWY += weightY(pl.x, pl.y, left.z,std);
+		aWY += weightY(pl.x+1.0, pl.y, left.w,std);
+		aWY += weightY(pl.x-1.0, pl.y-1.0, right.x,std);
+		aWY += weightY(pl.x-2.0, pl.y-1.0, right.y,std);
+		aWY += weightY(pl.x-2.0, pl.y, right.z,std);
+		aWY += weightY(pl.x-1.0, pl.y, right.w,std);
+
+		float finalY = aWY.y/aWY.x;
+
+		float maxY = max(max(left.y,left.z),max(right.x,right.w));
+		float minY = min(min(left.y,left.z),min(right.x,right.w));
+		finalY = clamp(edgeSharpness*finalY, minY, maxY);
+
+		float deltaY = finalY -color.w;
+
+		//smooth high contrast input
+		deltaY = clamp(deltaY, -23.0 / 255.0, 23.0 / 255.0);
+
+		color.x = clamp((color.x+deltaY),0.0,1.0);
+		color.y = clamp((color.y+deltaY),0.0,1.0);
+		color.z = clamp((color.z+deltaY),0.0,1.0);
+	}
+
+	color.w = 1.0;  //assume alpha channel is not used
+	out_Target0.xyzw = color;
+}
+)";
+
+// ---- a driver that crashes compiling a pipeline ---------------------------
+// Some drivers' shader compilers fault on a pipeline instead of failing it
+// (an Adreno 735's libllvm-qgl, on its first real frame). The fault handler
+// (os_set_fault_note) then writes what was being compiled to
+// <logs>/gpu-pipeline-crash.txt, which the player's Send logs carries; the
+// next run reads it, and a crash on a pipeline that fetched its own vertices
+// turns the vertex fetch off on that device for good (the GPU skinning goes
+// back to the CPU), the note staying there to say why.
+volatile sig_atomic_t g_compiling = 0;
+const char *volatile g_pipeline_vs = "";
+const char *volatile g_pipeline_fs = "";
+volatile bool g_pipeline_vfetch = false;
+char g_crash_note_path[1024] = "";
+
+void crash_note_path() {
+    if (g_crash_note_path[0])
+        return;
+    const char *log = getenv("RECOMP_HOST_LOG_FILE");
+    if (!log || !*log)
+        return;
+    std::string dir = log;
+    dir = dir.substr(0, dir.find_last_of('/'));
+    snprintf(g_crash_note_path, sizeof g_crash_note_path, "%s/gpu-pipeline-crash.txt", dir.c_str());
+}
+
+void note_write(int fd, const char *s) {
+    size_t n = 0;
+    while (s[n])
+        ++n;
+    while (n) {
+        const int64_t w = os_fd_write(fd, s, n);
+        if (w <= 0)
+            return;
+        s += w;
+        n -= (size_t)w;
+    }
+}
+
+// Async-signal-safe: open, write, close (os_fd_*) on strings made before the fault.
+void note_pipeline_crash() {
+    if (!g_compiling || !g_crash_note_path[0])
+        return;
+    const int fd = os_fd_open(g_crash_note_path, OS_O_WRONLY | OS_O_CREAT | OS_O_TRUNC);
+    if (fd < 0)
+        return;
+    note_write(fd, g_pipeline_vfetch ? "vertex fetch: yes\n" : "vertex fetch: no\n");
+    note_write(fd, "---- vertex shader\n");
+    note_write(fd, g_pipeline_vs);
+    note_write(fd, "\n---- pixel shader\n");
+    note_write(fd, g_pipeline_fs);
+    note_write(fd, "\n");
+    os_fd_close(fd);
+}
+
+bool driver_crashed_on_vfetch() {
+    crash_note_path();
+    if (!g_crash_note_path[0])
+        return false;
+    FILE *f = fopen(g_crash_note_path, "r");
+    if (!f)
+        return false;
+    char line[64] = "";
+    const bool yes = fgets(line, sizeof line, f) && strncmp(line, "vertex fetch: yes", 17) == 0;
+    fclose(f);
+    return yes;
+}
+
 
 using namespace d9gpu;
 using gpu::VulkanDevice;
@@ -278,6 +465,7 @@ struct VkFmt {
     Conv conv = Conv::Unsupported;
     uint32_t bytes = 4;
     bool block = false;
+    bool astc = false; // a DXT format the GPU does not have, kept as ASTC blocks (dxt_astc.h)
     bool alpha_only = false; // stored in red, sampled as alpha
     bool depth = false;
     bool bgra8() const {
@@ -295,6 +483,7 @@ struct Tex {
     std::unordered_map<uint32_t, VkImageView> targets;      // level << 8 | face -> attachment view
     gpu::Texture imported;
     uint64_t used = 0;
+    uint64_t drawn = 0; // the frame that last drew with it, to it or copied it (not before: early_cb)
     float scale = 1.0f;
     bool cube = false, depth = false;
     // A multisampled target draws into `msaa` and resolves into `image`.
@@ -337,7 +526,12 @@ struct Slice {
 
 struct Frame {
     VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer cb = VK_NULL_HANDLE;
+    VkCommandBuffer cb = VK_NULL_HANDLE; // the primary being recorded, the last of `order`
+    std::vector<VkCommandBuffer> primaries, secondaries; // the pool's, reused from the front
+    size_t primaries_used = 0, secondaries_used = 0;
+    std::vector<VkCommandBuffer> order; // the frame's primaries as they are submitted
+    VkCommandBuffer early = VK_NULL_HANDLE; // the first of them: uploads (early_cb)
+    bool early_begun = false, old_way = false;
     VkFence fence = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> pools;
     size_t pool_used = 0;
@@ -345,6 +539,8 @@ struct Frame {
     Ring ring;
     VkQueryPool queries = VK_NULL_HANDLE;
     uint32_t queries_used = 0;
+    VkQueryPool stamps = VK_NULL_HANDLE; // RECOMP_GPU_TIMES: when the GPU began and ended it
+    std::vector<uint64_t> stamped;       // RECOMP_GPU_TIMES=2: what ended at each stamp from the third
     uint64_t serial = 0;
     double submitted_at = 0;
 };
@@ -404,8 +600,38 @@ class VkRenderer final : public D9Backend {
             bc_ = supports(VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
                            false) &&
                   supports(VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, false);
+        // What a phone's GPU may lack, turned off on one that has it, so the
+        // other path can be seen on any machine: RECOMP_VULKAN_BC=0 decodes
+        // DXT on upload (most Mali and PowerVR GPUs sample no BC formats),
+        // RECOMP_VULKAN_VFETCH=0 leaves the vertex fetch out (fewer than five
+        // storage buffers in the vertex stage), so the GPU skinning that
+        // needs it hands its work back to the CPU.
+        if (const char *v = recomp_env("VULKAN_BC"); v && v[0] == '0')
+            bc_ = false;
+        // RECOMP_VULKAN_ASTC=0: decoded to BGRA8 instead.
+        astc_ = !bc_ && f.textureCompressionASTC_LDR &&
+                supports(VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, false);
+        if (const char *v = recomp_env("VULKAN_ASTC"); v && v[0] == '0')
+            astc_ = false;
+        if (const char *v = recomp_env("VULKAN_VFETCH"); v && v[0] == '0')
+            vfetch_ = false;
+        if (vfetch_ && driver_crashed_on_vfetch()) {
+            vfetch_ = false;
+            fprintf(stderr, "d3d9 vulkan: the vertex fetch is off on this device: a run crashed the "
+                            "driver's compiler on a pipeline that used it (%s)\n",
+                    g_crash_note_path);
+        }
+        os_set_fault_note(note_pipeline_crash);
+        fprintf(stderr,
+                "d3d9 vulkan: %s; BC textures %s; vertex fetch %s (%u storage buffers a vertex shader, "
+                "vertex stores %s)\n",
+                props_.deviceName, bc_ ? "sampled" : astc_ ? "kept as ASTC" : "decoded to BGRA8 on upload", vfetch_ ? "on" : "off",
+                props_.limits.maxPerStageDescriptorStorageBuffers, vertex_stores_ ? "yes" : "no");
         uniform_align_ = std::max<uint64_t>(props_.limits.minUniformBufferOffsetAlignment, 16);
         ok_ = init_layout();
+        upscale_ok_ = ok_ && init_upscale();
+        const char *hold = recomp_env("GPU_HOLD");
+        hold_allowed_ = hold_allowed_ && upscale_ok_ && !(hold && hold[0] == '0');
         if (ok_) {
             zero_ = make_host_buffer(64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
             ok_ = zero_.buffer != VK_NULL_HANDLE;
@@ -441,9 +667,59 @@ class VkRenderer final : public D9Backend {
     }
 
     // ---- textures ------------------------------------------------------
+    // The share of its own size a render target is drawn at, at the scale of now.
+    float target_scale(const HostD9TextureDesc &d, bool depth) {
+        if (d.kind != HOST_D9_TEX_2D)
+            return 1.0f;
+        const uint32_t width = d.width ? d.width : 1, height = d.height ? d.height : 1;
+        const uint32_t limit = props_.limits.maxImageDimension2D;
+        float scale = 1.0f;
+        if (scale_ != 1.0f) {
+            float s = scale_;
+            // Under 1 (the render quality's share, upscaled at scene_end) only
+            // the targets of the screen's size - the back buffer, its depth, the
+            // game's copies of the screen - draw smaller, as on Metal; a shadow
+            // map, a glow or a reflection keeps the size the game gave it.
+            if (s < 1.0f && (d.width < base_cols_ || d.height < base_rows_))
+                s = 1.0f;
+            // A target taller than the back buffer the scale was chosen for is
+            // not supersampled past the drawable's height, as on Metal. Heroes V
+            // makes a 640x480 device first and its real one (the screen's
+            // 3000x1920, say) a few frames later; until follow_drawable caught
+            // up, 4x of that was 12000x7680, hundreds of megabytes a target,
+            // and an Adreno 735 crashed in the frame's end.
+            int dw = 0, dh = 0;
+            if (base_rows_ && d.height > base_rows_ && host_present_drawable(&dw, &dh) && dh > 0) {
+                const float capped = std::max(1.0f, std::floor(8.0f * dh / d.height) / 8.0f);
+                if (capped < s && capped_rows_ != d.height) {
+                    capped_rows_ = d.height;
+                    fprintf(stderr, "d3d9: %ux%u targets at %.2fx, not %.2fx (the drawable's %d rows)\n",
+                            d.width, d.height, capped, s, dh);
+                }
+                s = std::min(s, capped);
+            }
+            while (s > 1.0f && (width * s > limit || height * s > limit))
+                s -= 0.25f;
+            scale = scale_ < 1.0f ? s : std::max(1.0f, s);
+        }
+        // The game's shadow map (and the copy of it that keeps what stands
+        // still) at twice the size: the only square colour targets this large.
+        // Its depth buffer follows by itself (fitted_depth).
+        if (!depth && shadow_quality() > 1 && scale == 1.0f && d.width == d.height && d.width >= 1024 &&
+            !(d.width & (d.width - 1)) && d.levels == 1 && (d.width != base_cols_ || d.height != base_rows_) &&
+            d.width * 2 <= limit)
+            scale = 2.0f;
+        return scale;
+    }
+
     void define(const HostD9TextureDesc &d) override {
-        end_pass();
+        if (!hold_ || (d.id && d.id == split_bb_))
+            end_pass();
+        if (d.id && d.id == split_bb_)
+            split_restore();
         Tex &t = textures_[d.id];
+        if (pass_uses(&t))
+            end_pass();
         retire_tex(t);
         t = Tex{};
         t.desc = d;
@@ -453,6 +729,12 @@ class VkRenderer final : public D9Backend {
             return;
         }
         t.info = vk_format_for(d.format);
+        // With mipmaps it is a surface of the 3D world; a picture of the interface stays as it is.
+        if (astc_ && !bc_ && is_dxt(d.format) && d.levels != 1 && !(d.usage & HOST_D9_USAGE_RENDERTARGET)) {
+            t.info.format = VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+            t.info.block = t.info.astc = true;
+            t.info.bytes = 16;
+        }
         if (t.info.conv == Conv::Unsupported) {
             fprintf(stderr, "d3d9 vulkan: texture format %08x is drawn as BGRA8\n", d.format);
             t.info.conv = Conv::Direct;
@@ -471,19 +753,18 @@ class VkRenderer final : public D9Backend {
         if (target && !scale_chosen_ && d.kind == HOST_D9_TEX_2D) {
             scale_chosen_ = true;
             base_rows_ = d.height;
+            base_cols_ = d.width;
             const float want = wanted_scale();
             if (want > 0)
                 scale_ = want;
             fprintf(stderr, "d3d9: render targets at %.2fx the game's size\n", scale_);
         }
-        if (target && d.kind == HOST_D9_TEX_2D && scale_ != 1.0f) {
-            float s = scale_;
-            const uint32_t limit = props_.limits.maxImageDimension2D;
-            while (s > 1.0f && (width * s > limit || height * s > limit))
-                s -= 0.25f;
-            t.scale = std::max(1.0f, s);
-            width = (uint32_t)std::lround(width * t.scale);
-            height = (uint32_t)std::lround(height * t.scale);
+        if (target) {
+            t.scale = target_scale(d, depth);
+            if (t.scale != 1.0f) {
+                width = std::max<uint32_t>(1, (uint32_t)std::lround(width * t.scale));
+                height = std::max<uint32_t>(1, (uint32_t)std::lround(height * t.scale));
+            }
         }
         uint32_t max_levels = 1;
         for (uint32_t s = std::max(width, height); s > 1; s >>= 1)
@@ -539,6 +820,8 @@ class VkRenderer final : public D9Backend {
         if (it == textures_.end())
             return;
         end_pass();
+        if (id == split_bb_)
+            split_restore();
         retire_tex(it->second);
         index_texture(id, nullptr);
         textures_.erase(it);
@@ -564,6 +847,14 @@ class VkRenderer final : public D9Backend {
         if (t.info.block) {
             const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
             packed.resize((size_t)bw * bh * bpp);
+            if (t.info.astc) {
+                const uint32_t f = t.desc.format;
+                dxt_astc::transcode(bytes, pitch, bw, bh, f == FMT_DXT1 ? 1 : f == FMT_DXT2 || f == FMT_DXT3 ? 3 : 5,
+                                    packed.data());
+                copy_to_image(t, face, level, packed.data(), packed.size(), w, h);
+                t.used = serial_ + 1;
+                return;
+            }
             for (uint32_t y = 0; y < bh; ++y)
                 memcpy(&packed[(size_t)y * bw * bpp], bytes + (size_t)y * pitch, (size_t)bw * bpp);
             copy_to_image(t, face, level, packed.data(), packed.size(), w, h);
@@ -571,8 +862,17 @@ class VkRenderer final : public D9Backend {
             return;
         }
         if (is_dxt(t.desc.format)) {
-            // No BC support: decoded here.
-            decode_dxt(bytes, w, h, t.desc.format, scratch_);
+            // No BC support: decoded here, from block rows `pitch` apart as
+            // the path above copies them (the decoder reads them packed).
+            const uint32_t block = t.desc.format == FMT_DXT1 ? 8 : 16, bw = (w + 3) / 4, bh = (h + 3) / 4;
+            const uint8_t *blocks = bytes;
+            if (pitch != bw * block) {
+                packed.resize((size_t)bw * bh * block);
+                for (uint32_t y = 0; y < bh; ++y)
+                    memcpy(&packed[(size_t)y * bw * block], bytes + (size_t)y * pitch, (size_t)bw * block);
+                blocks = packed.data();
+            }
+            decode_dxt(blocks, w, h, t.desc.format, scratch_);
             src = scratch_.data();
             row = w * 4;
             bpp = 4;
@@ -765,7 +1065,16 @@ class VkRenderer final : public D9Backend {
                 if (bound[s] && bound[s]->desc.kind == HOST_D9_TEX_CUBE)
                     variant.cube_mask |= (uint16_t)(1u << s);
             variant.projected_mask = (uint16_t)d.projected_mask;
+            // The softer shadows, in the shaders that compare with a map drawn this frame.
+            if (shadow_quality() && bound[1] && (bound[1]->desc.usage & HOST_D9_USAGE_RENDERTARGET) &&
+                d9msl::soft_shadow_of(pp, nullptr))
+                variant.soft_shadow = shadow_quality() > 2 ? 2 : 1;
         }
+        const uint32_t *rs = d.render_state;
+        // D3DCMP_ALWAYS, or an alpha of at least none.
+        variant.no_alpha_test = (!rs[RS_ALPHATESTENABLE] || rs[RS_ALPHAFUNC] == 8 ||
+                                 (rs[RS_ALPHAFUNC] == 7 && !(rs[RS_ALPHAREF] & 0xff))) &&
+                                !recomp_ab::old(recomp_ab::OPAQUE);
         d9msl::VFetchLayout vfl;
         const d9msl::VFetchLayout *vf = d.vfetch ? vfetch_layout(d, vp, &vfl) : nullptr;
         if (d.vfetch && !vf && vfetch_unfit_++ == 0)
@@ -778,7 +1087,6 @@ class VkRenderer final : public D9Backend {
             return;
         }
         count_query();
-        const uint32_t *rs = d.render_state;
 
         // Vertex layout.
         uint64_t vkey =
@@ -836,7 +1144,7 @@ class VkRenderer final : public D9Backend {
             skip("no pipeline");
             return;
         }
-        VkCommandBuffer cb = cur_->cb;
+        VkCommandBuffer cb = pass_cb();
         if (pso != es_.pipeline) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pso);
             es_.pipeline = pso;
@@ -979,7 +1287,7 @@ class VkRenderer final : public D9Backend {
                 if (tv && pass_uses(t))
                     tv = VK_NULL_HANDLE; // a texture the pass writes cannot be read from
                 if (tv)
-                    t->used = serial_;
+                    t->used = t->drawn = serial_;
                 view = tv ? tv : depth_slot ? placeholder_depth() : placeholder(cube_slot);
                 smp = depth_slot ? shadow_sampler() : sampler(d.sampler_state + st * 14);
             } else {
@@ -1093,7 +1401,20 @@ class VkRenderer final : public D9Backend {
             return true;
         if (cur_ && cur_->serial <= mark)
             flush(); // D3DGETDATA_FLUSH: the frame the mark is in goes to the GPU
-        return false;
+        // A game asks in a loop until the answer is yes, a core at full clock for as long as the GPU
+        // takes. From the second question on, the answer waits for the GPU's next frame, 2 ms at most.
+        // RECOMP_D3D9_EVENT_WAIT=0: every question is answered at once.
+        static const bool wait = [] {
+            const char *v = recomp_env("D3D9_EVENT_WAIT");
+            return !v || v[0] != '0';
+        }();
+        if (wait && asked_ == mark && !in_flight_.empty()) {
+            dev_->wait_submitted();
+            vkWaitForFences(vk_, 1, &in_flight_.front()->fence, VK_TRUE, 2000000);
+            poll();
+        }
+        asked_ = mark;
+        return completed_ >= mark;
     }
     int query_result(uint32_t id, uint32_t *count) override {
         auto it = queries_.find(id);
@@ -1195,7 +1516,7 @@ class VkRenderer final : public D9Backend {
             ++n;
         }
         if (n)
-            vkCmdClearAttachments(cur_->cb, n, atts, (uint32_t)out.size(), out.data());
+            vkCmdClearAttachments(pass_cb(), n, atts, (uint32_t)out.size(), out.data());
     }
 
     void stretch(HostD9Surface src, const int32_t sr[4], HostD9Surface dst, const int32_t dr[4],
@@ -1234,12 +1555,13 @@ class VkRenderer final : public D9Backend {
         if (b.srcOffsets[0].x == b.srcOffsets[1].x || b.srcOffsets[0].y == b.srcOffsets[1].y ||
             b.dstOffsets[0].x == b.dstOffsets[1].x || b.dstOffsets[0].y == b.dstOffsets[1].y)
             return;
-        st->used = serial_;
-        dt->used = serial_;
+        st->used = st->drawn = serial_;
+        dt->used = dt->drawn = serial_;
         const bool linear = filter >= 2 && linear_blit(st->info.format);
         vkCmdBlitImage(cur_->cb, st->image, VK_IMAGE_LAYOUT_GENERAL, dt->image,
                        VK_IMAGE_LAYOUT_GENERAL, 1, &b,
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        stamp(STAMP_COPY, tw, th, 1, 2, 0);
     }
 
     // ---- present -----------------------------------------------------------
@@ -1251,11 +1573,34 @@ class VkRenderer final : public D9Backend {
             return;
         }
         base_rows_ = t->desc.height;
+        base_cols_ = t->desc.width;
+        last_presented_ = backbuffer;
         const uint32_t pw = t->width, ph = t->height;
+        // RECOMP_FPS_LOG: how many frames had their interface drawn at full
+        // size (split at scene_end), and how many went whole at the render
+        // quality's share, interface and all (no scene_end that frame).
+        {
+            static const bool log = recomp_env("FPS_LOG") != nullptr;
+            static uint64_t split = 0, small = 0, full = 0, t0 = 0;
+            if (log) {
+                (split_bb_ ? split : t->scale < 1.0f ? small : full)++;
+                const uint64_t now = os_monotonic_ns();
+                if (!t0)
+                    t0 = now;
+                if (now - t0 >= 5000000000ull) {
+                    fprintf(stderr, "d3d9 vulkan: frames split %llu, small whole %llu, full %llu (scale %.2f)\n",
+                            (unsigned long long)split, (unsigned long long)small, (unsigned long long)full,
+                            (double)t->scale);
+                    split = small = full = 0;
+                    t0 = now;
+                }
+            }
+        }
         const bool bgra = t->info.bgra8();
+        ++stamp_sums_frames_[cur_ ? cur_->old_way : 0];
         if (bgra)
             keep_presented(*t, pw, ph);
-        flush();
+        flush(true);
         if (probing())
             probe_dump();
         uint32_t every = host_dump_every();
@@ -1278,6 +1623,7 @@ class VkRenderer final : public D9Backend {
                 host_present_track_command(cb);
             dev_->commit(cb);
         }
+        split_restore(); // the next frame's 3D draws small again
         ++presents_;
         if (presents_ % 300 == 1)
             report();
@@ -1383,7 +1729,7 @@ class VkRenderer final : public D9Backend {
                   : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
             0, levels, 0, layers};
         b.dstAccessMask = 0;
-        vkCmdPipelineBarrier(cur_->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        vkCmdPipelineBarrier(hold_ ? early_cb() : cur_->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
         return true;
     }
@@ -1393,11 +1739,11 @@ class VkRenderer final : public D9Backend {
             VkClearDepthStencilValue v{1.0f, 0};
             VkImageSubresourceRange r{VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0,
                                       levels, 0, layers};
-            vkCmdClearDepthStencilImage(cur_->cb, image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &r);
+            vkCmdClearDepthStencilImage(hold_ ? early_cb() : cur_->cb, image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &r);
         } else {
             VkClearColorValue v{};
             VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, layers};
-            vkCmdClearColorImage(cur_->cb, image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &r);
+            vkCmdClearColorImage(hold_ ? early_cb() : cur_->cb, image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &r);
         }
     }
     VkImageAspectFlags aspect(const Tex &t, bool sampling) const {
@@ -1496,8 +1842,12 @@ class VkRenderer final : public D9Backend {
     // Record a copy of tightly packed bytes into one face and level.
     void copy_to_image(Tex &t, uint32_t face, uint32_t level, const uint8_t *bytes, size_t size,
                        uint32_t w, uint32_t h) {
-        end_pass();
         begin_frame();
+        const bool early = hold_ && t.drawn != serial_;
+        if (!early) {
+            end_pass();
+            t.drawn = serial_;
+        }
         Slice s = ring_alloc(size, 16);
         memcpy(s.data, bytes, size);
         VkBufferImageCopy c{};
@@ -1508,7 +1858,7 @@ class VkRenderer final : public D9Backend {
             c.imageExtent.width = std::max<uint32_t>(std::max<uint32_t>(t.width >> level, 1), 1);
             c.imageExtent.height = std::max<uint32_t>(std::max<uint32_t>(t.height >> level, 1), 1);
         }
-        vkCmdCopyBufferToImage(cur_->cb, s.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vkCmdCopyBufferToImage(early ? early_cb() : cur_->cb, s.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     }
 
     // Waits for everything recorded, then copies one face and level out.
@@ -1535,8 +1885,9 @@ class VkRenderer final : public D9Backend {
                                &c);
         vkEndCommandBuffer(oneshot_cb_);
         vkResetFences(vk_, 1, &oneshot_fence_);
-        if (!dev_->submit_native(oneshot_cb_, oneshot_fence_))
+        if (!dev_->submit_native({oneshot_cb_}, oneshot_fence_))
             return false;
+        dev_->wait_submitted();
         vkWaitForFences(vk_, 1, &oneshot_fence_, VK_TRUE, UINT64_MAX);
         memcpy(out, readback_.map, bytes);
         return true;
@@ -1564,6 +1915,13 @@ class VkRenderer final : public D9Backend {
             views.push_back(t.sample_view);
         if (t.msaa_view)
             views.push_back(t.msaa_view);
+        // What is remembered by a view goes with it: the next one made may get its handle. The
+        // upscaler then drew the 3D from memory that was another picture's by now (the map all
+        // black or red after the screen changed its size).
+        for (VkImageView v : views) {
+            up_sets_.erase(v);
+            across_.erase(v);
+        }
         // A presented image may still be on the presenter's screen for a few
         // frames after the game lets it go.
         const uint64_t after = serial_ + 8;
@@ -1599,20 +1957,66 @@ class VkRenderer final : public D9Backend {
         pci.queueFamilyIndex = dev_->native_queue_family();
         if (vkCreateCommandPool(vk_, &pci, nullptr, &f->pool) != VK_SUCCESS)
             return nullptr;
-        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ai.commandPool = f->pool;
-        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        ai.commandBufferCount = 1;
         VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (vkAllocateCommandBuffers(vk_, &ai, &f->cb) != VK_SUCCESS ||
-            vkCreateFence(vk_, &fci, nullptr, &f->fence) != VK_SUCCESS)
+        if (!take_buffer(*f, true) || vkCreateFence(vk_, &fci, nullptr, &f->fence) != VK_SUCCESS)
             return nullptr;
         VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qci.queryType = VK_QUERY_TYPE_OCCLUSION;
         qci.queryCount = kQuerySlots;
         vkCreateQueryPool(vk_, &qci, nullptr, &f->queries);
+        static const bool times = recomp_env("GPU_TIMES") != nullptr;
+        if (times) {
+            qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qci.queryCount = kStamps;
+            vkCreateQueryPool(vk_, &qci, nullptr, &f->stamps);
+        }
         all_frames_.push_back(std::move(f));
         return all_frames_.back().get();
+    }
+    // A command buffer of the frame's pool, not begun yet.
+    VkCommandBuffer take_buffer(Frame &f, bool primary) {
+        std::vector<VkCommandBuffer> &have = primary ? f.primaries : f.secondaries;
+        size_t &used = primary ? f.primaries_used : f.secondaries_used;
+        if (used == have.size()) {
+            VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            ai.commandPool = f.pool;
+            ai.level = primary ? VK_COMMAND_BUFFER_LEVEL_PRIMARY : VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+            ai.commandBufferCount = 1;
+            VkCommandBuffer cb = VK_NULL_HANDLE;
+            if (vkAllocateCommandBuffers(vk_, &ai, &cb) != VK_SUCCESS)
+                return VK_NULL_HANDLE;
+            have.push_back(cb);
+        }
+        return have[used++];
+    }
+    // The frame goes on in a new primary.
+    bool next_primary() {
+        VkCommandBuffer cb = take_buffer(*cur_, true);
+        if (!cb)
+            return false;
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cb, &bi);
+        cur_->cb = cb;
+        cur_->order.push_back(cb);
+        return true;
+    }
+    // What a frame does before anything else: uploads to textures it has not used yet, which
+    // would otherwise break the pass they come in the middle of.
+    VkCommandBuffer early_cb() {
+        if (!cur_->early_begun) {
+            VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vkBeginCommandBuffer(cur_->early, &bi);
+            cur_->early_begun = true;
+            vkCmdPipelineBarrier(cur_->early, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                 0, nullptr, 0, nullptr, 0, nullptr); // the frames before still read them
+        }
+        return cur_->early;
+    }
+    // Where a pass's commands go: its own buffer when it is held back (Held).
+    VkCommandBuffer pass_cb() const {
+        return held_cb_ ? held_cb_ : cur_->cb;
     }
     void begin_frame() {
         if (cur_)
@@ -1640,19 +2044,45 @@ class VkRenderer final : public D9Backend {
         f->ring.chunk = 0;
         f->ring.used = 0;
         f->queries_used = 0;
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(f->cb, &bi);
+        f->primaries_used = f->secondaries_used = 0;
+        f->order.clear();
+        cur_ = f;
+        f->old_way = recomp_ab::old(~0u);
+        hold_ = hold_allowed_ && !recomp_ab::old(recomp_ab::HOLD);
+        f->early_begun = false;
+        f->early = take_buffer(*f, true);
+        f->order.push_back(f->early);
+        if (!f->early || !next_primary()) {
+            cur_ = nullptr;
+            free_frames_.push_back(f);
+            return;
+        }
         if (f->queries)
             vkCmdResetQueryPool(f->cb, f->queries, 0, kQuerySlots);
+        if (f->stamps) {
+            vkCmdResetQueryPool(f->cb, f->stamps, 0, kStamps);
+            f->stamped.clear();
+            vkCmdWriteTimestamp(f->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, f->stamps, 0);
+        }
         f->serial = ++serial_;
-        cur_ = f;
         es_ = EncoderState{};
     }
-    void flush() {
+    void flush(bool presenting = false, int line = __builtin_LINE()) {
         if (!cur_)
             return;
-        end_pass();
+        end_pass(line);
+        settle_all(presenting);
+        if (cur_->early_begun) {
+            VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cur_->early, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+            vkEndCommandBuffer(cur_->early);
+        } else {
+            cur_->order.erase(cur_->order.begin());
+        }
         if (!vfetch_tags_.empty() && vfetch_tags_.back().first == cur_->serial) {
             // What the vertex fetch check wrote, for vfetch_check to read once the fence says so.
             VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -1661,10 +2091,12 @@ class VkRenderer final : public D9Backend {
             vkCmdPipelineBarrier(cur_->cb, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
                                  VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
         }
+        if (cur_->stamps)
+            vkCmdWriteTimestamp(cur_->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, cur_->stamps, 1);
         vkEndCommandBuffer(cur_->cb);
         vkResetFences(vk_, 1, &cur_->fence);
         cur_->submitted_at = now();
-        if (!dev_->submit_native(cur_->cb, cur_->fence)) {
+        if (!dev_->submit_native(cur_->order, cur_->fence)) {
             fprintf(stderr, "d3d9 vulkan: a frame could not be submitted\n");
             free_frames_.push_back(cur_);
             completed_ = cur_->serial;
@@ -1676,7 +2108,7 @@ class VkRenderer final : public D9Backend {
     }
     // Retires every frame the GPU has finished, oldest first.
     void poll() {
-        while (!in_flight_.empty() &&
+        while (!in_flight_.empty() && dev_->native_submitted(in_flight_.front()->fence) &&
                vkGetFenceStatus(vk_, in_flight_.front()->fence) == VK_SUCCESS)
             retire_frame();
         collect();
@@ -1684,6 +2116,7 @@ class VkRenderer final : public D9Backend {
     void wait_oldest() {
         if (in_flight_.empty())
             return;
+        dev_->wait_submitted();
         vkWaitForFences(vk_, 1, &in_flight_.front()->fence, VK_TRUE, UINT64_MAX);
         retire_frame();
         collect();
@@ -1694,10 +2127,98 @@ class VkRenderer final : public D9Backend {
             wait_oldest();
         gpu_wait_s_ += now() - t0;
     }
+    static constexpr uint32_t kStamps = 256;
+    enum StampKind { STAMP_PASS = 1, STAMP_COPY };
+    // RECOMP_GPU_TIMES=2: a stamp after each pass and copy, with its size, samples and draws.
+    void stamp(StampKind kind, uint32_t w, uint32_t h, uint32_t samples, uint32_t format, uint32_t draws,
+               uint32_t ops = 0, uint32_t *index = nullptr) {
+        static const bool each = [] {
+            const char *v = recomp_env("GPU_TIMES");
+            return v && v[0] == '2';
+        }();
+        if (!each || !cur_ || !cur_->stamps || cur_->stamped.size() + 3 > kStamps)
+            return;
+        if (index)
+            *index = uint32_t(cur_->stamped.size() + 2); // written with the held pass (settle)
+        else
+            vkCmdWriteTimestamp(cur_->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, cur_->stamps,
+                                uint32_t(cur_->stamped.size() + 2));
+        cur_->stamped.push_back(uint64_t(kind) << 60 | uint64_t(ops & 15) << 56 | uint64_t(samples & 15) << 52 |
+                                uint64_t(format & 255) << 44 | uint64_t(std::min(draws, 4095u)) << 32 |
+                                uint64_t(w & 0xffff) << 16 | (h & 0xffff));
+    }
+    struct StampSum {
+        double ms = 0;
+        uint64_t times = 0, draws = 0;
+    };
+    std::map<uint64_t, StampSum> stamp_sums_[2]; // now, and the old way (RECOMP_AB_PERIOD)
+    uint64_t stamp_sums_from_ = 0, stamp_sums_frames_[2] = {};
+    void count_stamps(Frame &f, uint64_t from) {
+        const uint32_t n = (uint32_t)f.stamped.size();
+        std::vector<uint64_t> at(n);
+        if (vkGetQueryPoolResults(vk_, f.stamps, 2, n, n * sizeof at[0], at.data(), sizeof at[0],
+                                  VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+            return;
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint64_t what = f.stamped[i];
+            StampSum &sum = stamp_sums_[f.old_way][what & ~(uint64_t(4095) << 32)];
+            if (at[i] > from)
+                sum.ms += double(at[i] - from) * props_.limits.timestampPeriod / 1e6;
+            from = std::max(from, at[i]);
+            ++sum.times;
+            sum.draws += what >> 32 & 4095;
+        }
+        const uint64_t clock = os_monotonic_ns();
+        if (!stamp_sums_from_)
+            stamp_sums_from_ = clock;
+        if (clock - stamp_sums_from_ < 3000000000ull)
+            return;
+        for (int old = 0; old < 2; ++old) {
+            const double frames = double(std::max<uint64_t>(1, stamp_sums_frames_[old]));
+            for (auto &kv : stamp_sums_[old]) {
+                const uint64_t k = kv.first;
+                fprintf(stderr,
+                        "[gpupass] %.2f %s%s %ux%u x%u fmt %u ops %u: %.3f ms %.1f times %.0f draws a frame\n",
+                        clock / 1e9, old ? "old " : "", k >> 60 == STAMP_PASS ? "pass" : "copy",
+                        unsigned(k >> 16 & 0xffff), unsigned(k & 0xffff), unsigned(k >> 52 & 15),
+                        unsigned(k >> 44 & 255), unsigned(k >> 56 & 15), kv.second.ms / frames,
+                        kv.second.times / frames, kv.second.draws / frames);
+            }
+            for (auto &kv : pass_breaks_[old])
+                fprintf(stderr, "[gpubreak] %sline %d: %.2f a frame\n", old ? "old " : "", kv.first,
+                        kv.second / frames);
+            pass_breaks_[old].clear();
+            stamp_sums_[old].clear();
+            stamp_sums_frames_[old] = 0;
+        }
+        stamp_sums_from_ = clock;
+    }
+    // RECOMP_GPU_TIMES=1: "[gpu] <clock, s> <ms so far>" four times a second, the time the GPU
+    // spent on the game's frames. One may begin while the last still runs: only what follows
+    // the last one's end counts.
+    void count_gpu_time(Frame &f) {
+        uint64_t at[2] = {};
+        if (vkGetQueryPoolResults(vk_, f.stamps, 0, 2, sizeof at, at, sizeof at[0], VK_QUERY_RESULT_64_BIT) !=
+            VK_SUCCESS)
+            return;
+        const uint64_t from = std::max(at[0], stamp_end_);
+        if (at[1] > from)
+            stamp_ms_ += double(at[1] - from) * props_.limits.timestampPeriod / 1e6;
+        stamp_end_ = std::max(stamp_end_, at[1]);
+        if (!f.stamped.empty())
+            count_stamps(f, from);
+        const uint64_t clock = os_monotonic_ns();
+        if (clock - stamp_told_ >= 250000000ull) {
+            stamp_told_ = clock;
+            fprintf(stderr, "[gpu] %.4f %.3f\n", clock / 1e9, stamp_ms_);
+        }
+    }
     void retire_frame() {
         Frame *f = in_flight_.front();
         in_flight_.pop_front();
         gpu_s_ += now() - f->submitted_at;
+        if (f->stamps)
+            count_gpu_time(*f);
         // The frame's query slots are read before its pool is reused.
         for (auto &kv : queries_) {
             Query &q = kv.second;
@@ -1807,7 +2328,7 @@ class VkRenderer final : public D9Backend {
         return begin_pass(t, false, nullptr, false, 0, false, 0);
     }
     bool begin_pass(const HostD9Target &t, bool clear_color, const float *rgba, bool clear_depth,
-                    float z, bool clear_stencil, uint32_t stencil) {
+                    float z, bool clear_stencil, uint32_t stencil, bool fresh_color = false) {
         begin_frame();
         if (!cur_)
             return false;
@@ -1839,7 +2360,7 @@ class VkRenderer final : public D9Backend {
             pass_samples_ = samples;
             pass_color_[i] = ct;
             pass_formats_[i] = ct->info.format;
-            ct->used = serial_;
+            ct->used = ct->drawn = serial_;
             VkRenderingAttachmentInfo &a = colors[i];
             if (ms) {
                 a.imageView = ct->msaa_view;
@@ -1865,6 +2386,7 @@ class VkRenderer final : public D9Backend {
             pass_samples_ = 1;
         pass_depth_view_ = VK_NULL_HANDLE;
         pass_depth_tex_ = nullptr;
+        pass_depth_own_ = false;
         Tex *dt = t.depth.id ? tex_ptr(t.depth.id) : nullptr;
         VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if (dt && dt->image && dt->depth) {
@@ -1882,9 +2404,10 @@ class VkRenderer final : public D9Backend {
             if (dv && (dw < pass_width_ || dh < pass_height_))
                 dv = fitted_depth(dt, pass_width_, pass_height_, pass_samples_, &dw, &dh);
             if (dv) {
+                pass_depth_own_ = dv != target_view(*dt, 0, 0); // nothing samples or copies it
                 pass_depth_view_ = dv;
                 pass_depth_tex_ = dt;
-                dt->used = serial_;
+                dt->used = dt->drawn = serial_;
                 depth.imageView = dv;
                 depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
                 depth.loadOp =
@@ -1892,6 +2415,14 @@ class VkRenderer final : public D9Backend {
                 depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
                 depth.clearValue.depthStencil = {z, stencil & 0xff};
             }
+        }
+        // The interface's first pass on a split back buffer: its depth (one
+        // fitted to the full size) starts cleared, as the 3D's was.
+        if (split_bb_ && split_clear_depth_ && pass_depth_view_ && t.color[0].id == split_bb_) {
+            split_clear_depth_ = false;
+            depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depth.clearValue.depthStencil = {1.0f, 0};
+            clear_stencil = true;
         }
         VkRenderingAttachmentInfo stencil_att = depth;
         stencil_att.loadOp =
@@ -1906,25 +2437,239 @@ class VkRenderer final : public D9Backend {
             ri.pStencilAttachment = &stencil_att;
         }
         pass_color_count_ = ncolor;
-        vkCmdBeginRendering(cur_->cb, &ri);
+        if (fresh_color)
+            colors[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // drawn all over first
+        settle_for(colors, ncolor, ri.pDepthAttachment ? &depth : nullptr, ri.pStencilAttachment ? &stencil_att : nullptr);
+        if (hold_ && (pass_samples_ > 1 || pass_depth_own_) && hold_pass(ri, colors, depth, stencil_att))
+            ; // its commands go to held_cb_
+        else
+            vkCmdBeginRendering(cur_->cb, &ri);
+        pass_draws_ = 0;
+        // For the stamps: 1 colour loaded, 2 has depth, 4 depth loaded, 8 more than one colour.
+        pass_ops_ = uint32_t(colors[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) | uint32_t(pass_depth_view_ != 0) << 1 |
+                    uint32_t(pass_depth_view_ && depth.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) << 2 |
+                    uint32_t(ncolor > 1) << 3;
         in_pass_ = true;
+        if ((pass_ops_ & 1) && pass_width_ * pass_height_ > 2000000)
+            ++pass_breaks_[cur_->old_way][pass_ended_by_];
         pass_slot_ = -1;
         es_ = EncoderState{};
         pass_target_ = t;
+        if (t.color[0].id == last_presented_ && pass_depth_view_)
+            screen_target_ = t;
         pass_scale_ = pass_color_[0]->scale;
+        if (reload_)
+            draw_kept();
         return true;
     }
-    void end_pass() {
+    void end_pass(int line = __builtin_LINE()) {
         if (!in_pass_)
             return;
+        pass_ended_by_ = line;
         end_query_slot();
-        vkCmdEndRendering(cur_->cb);
+        if (held_cb_) {
+            release_pass();
+        } else {
+            vkCmdEndRendering(cur_->cb);
+            stamp(STAMP_PASS, pass_width_, pass_height_, pass_samples_, (uint32_t)pass_formats_[0], pass_draws_,
+                  pass_ops_);
+        }
         in_pass_ = false;
         memset(&pass_target_, 0, sizeof pass_target_);
         for (auto &c : pass_color_)
             c = nullptr;
         pass_depth_tex_ = nullptr;
         pass_depth_view_ = VK_NULL_HANDLE;
+    }
+    // ---- held passes ---------------------------------------------------------
+    // A tile-based GPU keeps a pass's samples and depth on the chip and writes
+    // them to memory at its end only if told to: with four samples a pixel,
+    // some 48 bytes a pixel each time, and most frames never read them again
+    // (the picture is the resolved image). Vulkan wants to know at the pass's
+    // start, D3D9 says it only by what comes next: a clear, another load, or
+    // Present. So such a pass is recorded into a buffer of its own, and the
+    // primary with its begin and end is written when that is known, in the
+    // place kept for it in the frame's order.
+    struct Held {
+        VkCommandBuffer place = VK_NULL_HANDLE, body = VK_NULL_HANDLE;
+        VkRenderingAttachmentInfo colors[4]{}, depth{}, stencil{};
+        uint32_t ncolor = 0, w = 0, h = 0, stamp = 0;
+        bool has_depth = false;
+        int keep_color = -1, keep_depth = -1; // -1 not known yet
+    };
+    // How a frame first uses what the last one left in it.
+    struct Across {
+        bool open = false, dropped = false;
+        int cleared = 0; // frames in a row that began with a clear
+    };
+    bool hold_pass(const VkRenderingInfo &ri, const VkRenderingAttachmentInfo *colors,
+                   const VkRenderingAttachmentInfo &depth, const VkRenderingAttachmentInfo &stencil) {
+        VkCommandBuffer body = take_buffer(*cur_, false);
+        if (!body)
+            return false;
+        VkCommandBufferInheritanceRenderingInfo hr{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO};
+        hr.colorAttachmentCount = ri.colorAttachmentCount;
+        hr.pColorAttachmentFormats = pass_formats_;
+        hr.depthAttachmentFormat = hr.stencilAttachmentFormat = pass_depth_view_ ? depth_format_ : VK_FORMAT_UNDEFINED;
+        hr.rasterizationSamples = (VkSampleCountFlagBits)pass_samples_;
+        VkCommandBufferInheritanceInfo hi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+        hi.pNext = &hr;
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+        bi.pInheritanceInfo = &hi;
+        if (vkBeginCommandBuffer(body, &bi) != VK_SUCCESS)
+            return false;
+        holding_ = Held{};
+        holding_.body = body;
+        for (uint32_t i = 0; i < ri.colorAttachmentCount; ++i)
+            holding_.colors[i] = colors[i];
+        holding_.ncolor = ri.colorAttachmentCount;
+        holding_.has_depth = pass_depth_view_ != VK_NULL_HANDLE;
+        if (holding_.has_depth) {
+            holding_.depth = depth;
+            holding_.stencil = stencil;
+        }
+        holding_.w = pass_width_;
+        holding_.h = pass_height_;
+        if (pass_samples_ == 1)
+            holding_.keep_color = 1; // the picture itself
+        if (!holding_.has_depth || !pass_depth_own_)
+            holding_.keep_depth = 1;
+        held_cb_ = body;
+        return true;
+    }
+    void release_pass() {
+        vkEndCommandBuffer(held_cb_);
+        held_cb_ = VK_NULL_HANDLE;
+        stamp(STAMP_PASS, pass_width_, pass_height_, pass_samples_, (uint32_t)pass_formats_[0], pass_draws_,
+              pass_ops_, &holding_.stamp);
+        holding_.place = take_buffer(*cur_, true);
+        vkEndCommandBuffer(cur_->cb);
+        cur_->order.push_back(holding_.place);
+        next_primary();
+        held_.push_back(holding_);
+    }
+    void settle(Held &p) {
+        for (uint32_t i = 0; i < p.ncolor; ++i)
+            p.colors[i].storeOp = p.keep_color ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        p.depth.storeOp = p.stencil.storeOp =
+            p.keep_depth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(p.place, &bi);
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
+        ri.renderArea = {{0, 0}, {p.w, p.h}};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = p.ncolor;
+        ri.pColorAttachments = p.colors;
+        if (p.has_depth) {
+            ri.pDepthAttachment = &p.depth;
+            ri.pStencilAttachment = &p.stencil;
+        }
+        vkCmdBeginRendering(p.place, &ri);
+        vkCmdExecuteCommands(p.place, 1, &p.body);
+        vkCmdEndRendering(p.place);
+        if (p.stamp)
+            vkCmdWriteTimestamp(p.place, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, cur_->stamps, p.stamp);
+        vkEndCommandBuffer(p.place);
+    }
+    // The last picture back into a pass that goes on from it without its samples.
+    void draw_kept() {
+        const VkDescriptorSet set = upscale_ok_ ? upscale_set(again_.view) : VK_NULL_HANDLE;
+        const VkPipeline pipe = set ? screen_pipeline(copy_fs_, pass_samples_, pass_depth_view_) : VK_NULL_HANDLE;
+        if (pipe)
+            draw_screen(pipe, set, 0, 0);
+    }
+    void draw_screen(VkPipeline pipe, VkDescriptorSet set, uint32_t source_w, uint32_t source_h) {
+        VkCommandBuffer cb = pass_cb();
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        const VkViewport vp{0, 0, (float)pass_width_, (float)pass_height_, 0, 1};
+        const VkRect2D sc{{0, 0}, {pass_width_, pass_height_}};
+        vkCmdSetViewport(cb, 0, 1, &vp);
+        vkCmdSetScissor(cb, 0, 1, &sc);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, up_layout_, 0, 1, &set, 0, nullptr);
+        const float size[4] = {source_w ? 1.0f / source_w : 0, source_h ? 1.0f / source_h : 0, (float)source_w,
+                               (float)source_h};
+        vkCmdPushConstants(cb, up_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof size, size);
+        vkCmdDraw(cb, 3, 1, 0, 0);
+        es_ = EncoderState{}; // the pipeline, viewport and sets the game's draws set are gone
+    }
+    // A pass that begins says what the held ones before it must keep: what it loads.
+    void settle_for(VkRenderingAttachmentInfo *colors, uint32_t ncolor, VkRenderingAttachmentInfo *depth,
+                    VkRenderingAttachmentInfo *stencil) {
+        reload_ = false;
+        const bool color_loads = colors[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD;
+        const bool depth_loads = depth && (depth->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ||
+                                           (stencil && stencil->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD));
+        for (size_t i = held_.size(); i-- > 0;) {
+            Held &p = held_[i];
+            if (p.keep_color < 0)
+                for (uint32_t k = 0; k < ncolor && p.keep_color < 0; ++k)
+                    for (uint32_t j = 0; j < p.ncolor; ++j)
+                        if (colors[k].imageView && colors[k].imageView == p.colors[j].imageView) {
+                            p.keep_color = ncolor > 1 || p.ncolor > 1 || color_loads;
+                            break;
+                        }
+            if (p.keep_depth < 0 && depth && depth->imageView == p.depth.imageView)
+                p.keep_depth = depth_loads;
+            if (p.keep_color >= 0 && p.keep_depth >= 0) {
+                settle(p);
+                held_.erase(held_.begin() + (ptrdiff_t)i);
+            }
+        }
+        // What the last frame left: dropped only where frames have kept beginning with a clear.
+        auto first_use = [&](VkRenderingAttachmentInfo &a, bool loads) {
+            auto it = across_.find(a.imageView);
+            if (it == across_.end() || !it->second.open)
+                return;
+            Across &x = it->second;
+            x.open = false;
+            x.cleared = loads ? 0 : std::min(x.cleared + 1, 3);
+            if (loads && x.dropped) {
+                if (recomp_env("GPU_TIMES"))
+                    fprintf(stderr, "d3d9 vulkan: a frame went on with the %s that was not kept\n",
+                            &a == depth ? "depth" : "samples");
+                a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                if (&a == &colors[0] && pass_formats_[0] == VK_FORMAT_B8G8R8A8_UNORM) {
+                    // The picture itself is there: the pass begins by drawing a copy of it.
+                    all_barrier();
+                    reload_ = keep_picture(*pass_color_[0], pass_width_, pass_height_, &again_, &again_w_, &again_h_);
+                    all_barrier();
+                }
+                if (&a == depth) {
+                    a.clearValue.depthStencil = {1.0f, 0};
+                    if (stencil) {
+                        stencil->loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                        stencil->clearValue.depthStencil = {1.0f, 0};
+                    }
+                }
+            }
+            x.dropped = false;
+        };
+        for (uint32_t k = 0; k < ncolor; ++k)
+            if (colors[k].imageView)
+                first_use(colors[k], colors[k].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);
+        if (depth)
+            first_use(*depth, depth_loads);
+    }
+    // The frame ends: what is not known by now is kept, but after Present, where a frame
+    // begins with a clear.
+    void settle_all(bool presenting) {
+        auto left = [&](VkImageView v) {
+            Across &x = across_[v];
+            x.open = true;
+            x.dropped = x.cleared >= 3;
+            return !x.dropped;
+        };
+        for (Held &p : held_) {
+            if (p.keep_color < 0)
+                p.keep_color = !presenting || p.ncolor > 1 || left(p.colors[0].imageView);
+            if (p.keep_depth < 0)
+                p.keep_depth = !presenting || left(p.depth.imageView);
+            settle(p);
+        }
+        held_.clear();
     }
     // A depth buffer of the pass's size and sample count, for a pass whose
     // depth buffer does not match.
@@ -1959,7 +2704,7 @@ class VkRenderer final : public D9Backend {
             r = {{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
         }
         if (!es_.scissor_valid || memcmp(&r, &es_.scissor, sizeof r) != 0) {
-            vkCmdSetScissor(cur_->cb, 0, 1, &r);
+            vkCmdSetScissor(pass_cb(), 0, 1, &r);
             es_.scissor = r;
             es_.scissor_valid = true;
         }
@@ -1974,14 +2719,14 @@ class VkRenderer final : public D9Backend {
             return;
         }
         pass_slot_ = (int)cur_->queries_used++;
-        vkCmdBeginQuery(cur_->cb, cur_->queries, (uint32_t)pass_slot_,
+        vkCmdBeginQuery(pass_cb(), cur_->queries, (uint32_t)pass_slot_,
                         precise_ ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
         q.slots.push_back({serial_, (uint32_t)pass_slot_});
     }
     void end_query_slot() {
         if (pass_slot_ < 0)
             return;
-        vkCmdEndQuery(cur_->cb, cur_->queries, (uint32_t)pass_slot_);
+        vkCmdEndQuery(pass_cb(), cur_->queries, (uint32_t)pass_slot_);
         pass_slot_ = -1;
     }
 
@@ -2054,6 +2799,11 @@ class VkRenderer final : public D9Backend {
                 ci.pCode = spirv.data();
                 if (vkCreateShaderModule(vk_, &ci, nullptr, &m) != VK_SUCCESS)
                     m = VK_NULL_HANDLE;
+                if (m) {
+                    module_source_[m] = src;
+                    if (vf)
+                        vfetch_modules_.insert(m);
+                }
             }
         } else {
             char key_text[64];
@@ -2287,7 +3037,22 @@ class VkRenderer final : public D9Backend {
         gp.pDynamicState = &dy;
         gp.layout = layout_;
         VkPipeline pso = VK_NULL_HANDLE;
-        if (vkCreateGraphicsPipelines(vk_, cache_, 1, &gp, nullptr, &pso) != VK_SUCCESS) {
+        // What the driver is compiling, for a fault inside it (note_pipeline_crash).
+        auto vsrc = module_source_.find(p.vmod), fsrc = module_source_.find(p.fmod);
+        g_pipeline_vs = vsrc != module_source_.end() ? vsrc->second.c_str() : "";
+        g_pipeline_fs = fsrc != module_source_.end() ? fsrc->second.c_str() : "";
+        g_pipeline_vfetch = vfetch_modules_.count(p.vmod) != 0;
+        g_compiling = 1;
+        // RECOMP_VULKAN_CRASH_PIPELINE=N: a fault while the Nth pipeline that
+        // fetches its own vertices compiles, to see the note and the fallback
+        // on a driver that does not crash.
+        static const int crash_at = recomp_env("VULKAN_CRASH_PIPELINE") ? atoi(recomp_env("VULKAN_CRASH_PIPELINE")) : 0;
+        static int vfetch_pipelines = 0;
+        if (crash_at > 0 && g_pipeline_vfetch && ++vfetch_pipelines == crash_at)
+            *(volatile int *)nullptr = 0;
+        const VkResult made = vkCreateGraphicsPipelines(vk_, cache_, 1, &gp, nullptr, &pso);
+        g_compiling = 0;
+        if (made != VK_SUCCESS) {
             fprintf(stderr, "d3d9 vulkan: pipeline failed\n");
             pso = VK_NULL_HANDLE;
         }
@@ -2514,7 +3279,7 @@ class VkRenderer final : public D9Backend {
     }
 
     void encode_primitives(const HostD9Draw &d) {
-        VkCommandBuffer cb = cur_->cb;
+        VkCommandBuffer cb = pass_cb();
         uint32_t count = d.primitive_count;
         bool fan = false;
         switch (d.primitive) {
@@ -2542,6 +3307,7 @@ class VkRenderer final : public D9Backend {
             return;
         bool indexed = d.index_buffer || d.inline_indices;
         if (!indexed && !fan) {
+            ++pass_draws_;
             vkCmdDraw(cb, count, 1, d.start, 0);
             return;
         }
@@ -2556,11 +3322,13 @@ class VkRenderer final : public D9Backend {
                     return;
                 b->second.used = serial_;
                 bind_index(b->second.buf.buffer, 0, itype);
+                ++pass_draws_;
                 vkCmdDrawIndexed(cb, count, 1, d.start, d.base_vertex, 0);
             } else {
                 Slice s = ring_alloc((uint64_t)count * isize, 4);
                 memcpy(s.data, d.inline_indices, (size_t)count * isize);
                 bind_index(s.buffer, s.offset, itype);
+                ++pass_draws_;
                 vkCmdDrawIndexed(cb, count, 1, 0, 0, 0);
             }
             return;
@@ -2592,43 +3360,59 @@ class VkRenderer final : public D9Backend {
             list[i * 3 + 2] = source(i + 2);
         }
         bind_index(s.buffer, s.offset, VK_INDEX_TYPE_UINT32);
+        ++pass_draws_;
         vkCmdDrawIndexed(cb, count * 3, 1, 0, 0, 0);
     }
     void bind_index(VkBuffer b, VkDeviceSize off, VkIndexType type) {
         if (es_.ib == b && es_.ib_offset == off && es_.ib_type == type)
             return;
-        vkCmdBindIndexBuffer(cur_->cb, b, off, type);
+        vkCmdBindIndexBuffer(pass_cb(), b, off, type);
         es_.ib = b;
         es_.ib_offset = off;
         es_.ib_type = type;
     }
 
+    struct Placeholder {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+    };
     // ---- present helpers ---------------------------------------------------------
     void keep_presented(Tex &t, uint32_t w, uint32_t h) {
-        if (!kept_.image || kept_w_ != w || kept_h_ != h) {
-            if (kept_.image) {
-                Placeholder old = kept_;
+        keep_picture(t, w, h, &kept_, &kept_w_, &kept_h_);
+    }
+    bool keep_picture(Tex &t, uint32_t w, uint32_t h, Placeholder *to, uint32_t *to_w, uint32_t *to_h) {
+        if (!to->image || *to_w != w || *to_h != h) {
+            if (to->image) {
+                Placeholder old = *to;
                 VkDevice vk = vk_;
+                up_sets_.erase(old.view);
                 bury(serial_ + 1, [vk, old] {
+                    vkDestroyImageView(vk, old.view, nullptr);
                     vkDestroyImage(vk, old.image, nullptr);
                     vkFreeMemory(vk, old.memory, nullptr);
                 });
             }
-            kept_ = Placeholder{};
+            *to = Placeholder{};
             if (!make_image(w, h, 1, 1, VK_FORMAT_B8G8R8A8_UNORM,
-                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 1,
-                            false, &kept_.image, &kept_.memory))
-                return;
-            kept_w_ = w;
-            kept_h_ = h;
+                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                VK_IMAGE_USAGE_SAMPLED_BIT,
+                            1, false, &to->image, &to->memory))
+                return false;
+            to->view = raw_view(to->image, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM,
+                                  VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+            *to_w = w;
+            *to_h = h;
         }
         begin_frame();
         VkImageCopy c{};
         c.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         c.extent = {w, h, 1};
-        vkCmdCopyImage(cur_->cb, t.image, VK_IMAGE_LAYOUT_GENERAL, kept_.image,
+        vkCmdCopyImage(cur_->cb, t.image, VK_IMAGE_LAYOUT_GENERAL, to->image,
                        VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        stamp(STAMP_COPY, w, h, 1, 1, 0);
+        return true;
     }
 
     void probe_dump() {
@@ -2672,18 +3456,296 @@ class VkRenderer final : public D9Backend {
         host_write_ppm(path, rgb.data(), (int)w, (int)h);
     }
 
+    // The scale that fills the drawable's height with the back buffer (more
+    // rows for supersampling with RECOMP_D3D9_MIN_ROWS), or 0 when fixed by
+    // RECOMP_D3D9_SCALE or unknown. On Android with the upscaler, as on iOS
+    // with MetalFX: the share of the drawable's rows the player's render
+    // quality asks for (mods_render_fraction), under 1 upscaled at scene_end.
     float wanted_scale() const {
         if (recomp_env("D3D9_SCALE") || !base_rows_)
             return 0.0f;
         int dw = 0, dh = 0;
         if (!host_present_drawable(&dw, &dh) || dh <= 0)
             return 0.0f;
+#ifdef __ANDROID__
+        if (upscale_ok_) {
+            float s = std::round(32.0f * mods_render_fraction(dh) * dh / base_rows_) / 32.0f;
+            if (const char *max = recomp_env("D3D9_MAX_SCALE"); max && *max)
+                s = std::min(s, (float)atof(max));
+            if (s > 0.9f)
+                s = 1.0f;
+            return std::clamp(s, 1.0f / 3.0f, 1.0f);
+        }
+#endif
         int rows = dh;
         if (const char *min = recomp_env("D3D9_MIN_ROWS"))
             rows = std::max(rows, atoi(min));
         float s = std::floor(8.0f * rows / base_rows_ + 0.5f) / 8.0f;
         return std::max(1.0f, std::min(8.0f, s));
     }
+    // ---- the split frame ------------------------------------------------------
+    // The pipeline that upscales the 3D (SGSR 1, kUpscalePixel) into the back
+    // buffer's full size. Android only (the render quality's share is iOS's
+    // there); RECOMP_VULKAN_UPSCALE=0 leaves it out, and the game's own size is
+    // drawn again.
+    bool init_upscale() {
+#ifndef __ANDROID__
+        return false;
+#else
+        if (const char *v = recomp_env("VULKAN_UPSCALE"); v && v[0] == '0')
+            return false;
+        std::string error;
+        std::vector<uint32_t> vs = compile_glsl(kUpscaleVertex, false, &error);
+        std::vector<uint32_t> fs = vs.empty() ? vs : compile_glsl(kUpscalePixel, true, &error);
+        std::vector<uint32_t> copy = fs.empty() ? fs : compile_glsl(kCopyPixel, true, &error);
+        if (vs.empty() || fs.empty() || copy.empty()) {
+            fprintf(stderr, "d3d9 vulkan: the upscaler did not compile: %s\n", error.c_str());
+            return false;
+        }
+        auto module = [&](const std::vector<uint32_t> &code) {
+            VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            ci.codeSize = code.size() * sizeof(uint32_t);
+            ci.pCode = code.data();
+            VkShaderModule m = VK_NULL_HANDLE;
+            vkCreateShaderModule(vk_, &ci, nullptr, &m);
+            return m;
+        };
+        up_vs_ = module(vs);
+        up_fs_ = module(fs);
+        copy_fs_ = module(copy);
+        VkDescriptorSetLayoutBinding b{};
+        b.binding = 0;
+        b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b.descriptorCount = 1;
+        b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dli.bindingCount = 1;
+        dli.pBindings = &b;
+        VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &up_dsl_;
+        pli.pushConstantRangeCount = 1;
+        pli.pPushConstantRanges = &pc;
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
+        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets = 16;
+        dpi.poolSizeCount = 1;
+        dpi.pPoolSizes = &ps;
+        VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
+        if (!up_vs_ || !up_fs_ || !copy_fs_ || vkCreateDescriptorSetLayout(vk_, &dli, nullptr, &up_dsl_) != VK_SUCCESS ||
+            vkCreatePipelineLayout(vk_, &pli, nullptr, &up_layout_) != VK_SUCCESS ||
+            vkCreateDescriptorPool(vk_, &dpi, nullptr, &up_pool_) != VK_SUCCESS ||
+            vkCreateSampler(vk_, &sc, nullptr, &up_sampler_) != VK_SUCCESS)
+            return false;
+        if (!screen_pipeline(up_fs_, 1, false) || !screen_pipeline(up_fs_, 1, true))
+            return false;
+        fprintf(stderr, "d3d9 vulkan: the 3D can be drawn smaller and upscaled (SGSR 1)\n");
+        return true;
+#endif
+    }
+
+    // A pipeline that draws a whole target from one picture (upscale_set), in a pass with these
+    // samples, with a depth buffer or without.
+    VkPipeline screen_pipeline(VkShaderModule pixel, uint32_t samples, bool depth) {
+        const uint32_t key = (pixel == copy_fs_ ? 1 : 0) | (depth ? 2 : 0) | samples << 2;
+        auto it = screen_pipes_.find(key);
+        if (it != screen_pipes_.end())
+            return it->second;
+        VkPipelineShaderStageCreateInfo st[2]{};
+        for (int i = 0; i < 2; ++i) {
+            st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            st[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
+            st[i].module = i ? pixel : up_vs_;
+            st[i].pName = "main";
+        }
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vps.viewportCount = 1;
+        vps.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples = (VkSampleCountFlagBits)samples;
+        VkPipelineColorBlendAttachmentState att{};
+        att.colorWriteMask = 0xf;
+        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        cb.attachmentCount = 1;
+        cb.pAttachments = &att;
+        const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dy.dynamicStateCount = 2;
+        dy.pDynamicStates = dyn;
+        const VkFormat bgra = VK_FORMAT_B8G8R8A8_UNORM;
+        VkPipelineRenderingCreateInfo pr{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        pr.colorAttachmentCount = 1;
+        pr.pColorAttachmentFormats = &bgra;
+        VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        gp.pNext = &pr;
+        gp.stageCount = 2;
+        gp.pStages = st;
+        gp.pVertexInputState = &vi;
+        gp.pInputAssemblyState = &ia;
+        gp.pViewportState = &vps;
+        gp.pRasterizationState = &rs;
+        gp.pMultisampleState = &ms;
+        gp.pColorBlendState = &cb;
+        gp.pDynamicState = &dy;
+        gp.layout = up_layout_;
+        if (depth) {
+            pr.depthAttachmentFormat = pr.stencilAttachmentFormat = depth_format_;
+            gp.pDepthStencilState = &dss;
+        }
+        VkPipeline made = VK_NULL_HANDLE;
+        g_compiling = 1;
+        if (vkCreateGraphicsPipelines(vk_, cache_, 1, &gp, nullptr, &made) != VK_SUCCESS)
+            made = VK_NULL_HANDLE;
+        g_compiling = 0;
+        screen_pipes_[key] = made;
+        return made;
+    }
+
+    VkDescriptorSet upscale_set(VkImageView source) {
+        auto it = up_sets_.find(source);
+        if (it != up_sets_.end())
+            return it->second;
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = up_pool_;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &up_dsl_;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (vkAllocateDescriptorSets(vk_, &ai, &set) != VK_SUCCESS) {
+            // Old back buffers' sets: freed once nothing in flight uses them.
+            flush();
+            wait_all();
+            vkResetDescriptorPool(vk_, up_pool_, 0);
+            up_sets_.clear();
+            begin_frame();
+            if (vkAllocateDescriptorSets(vk_, &ai, &set) != VK_SUCCESS)
+                return VK_NULL_HANDLE;
+        }
+        VkDescriptorImageInfo ii{up_sampler_, source, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = set;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.pImageInfo = &ii;
+        vkUpdateDescriptorSets(vk_, 1, &w, 0, nullptr);
+        up_sets_[source] = set;
+        return set;
+    }
+
+    void all_barrier() {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(cur_->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                             &mb, 0, nullptr, 0, nullptr);
+    }
+
+    // scene_end (host_d9_scene_end): the 3D of this frame is in the back
+    // buffer's texture at the render quality's share; SGSR 1 upscales it into
+    // one of the game's size, which the back buffer then is until Present
+    // (split_restore), the interface drawn on it at full size over a cleared
+    // depth (begin_pass). As on Metal with MetalFX. Nothing when the back
+    // buffer is not drawn smaller, the frame was split already (a battle's
+    // second 3D view draws at full size), or RECOMP_D3D9_SPLIT=0.
+    void scene_end() override {
+        static const bool allowed = [] {
+            const char *v = recomp_env("D3D9_SPLIT");
+            return !(v && v[0] == '0');
+        }();
+        // RECOMP_FPS_LOG: why a frame was not split, the first few times each.
+        static const bool why_log = recomp_env("FPS_LOG") != nullptr;
+        auto why = [](int k, const char *what) {
+            static int told[8];
+            if (why_log && k < 8 && told[k] < 3) {
+                ++told[k];
+                fprintf(stderr, "d3d9 vulkan: scene_end not split: %s\n", what);
+            }
+        };
+        if (!allowed || !upscale_ok_ || split_bb_ || !last_presented_) {
+            why(0, !allowed ? "off" : !upscale_ok_ ? "no upscaler" : split_bb_ ? "split already" : "no back buffer yet");
+            return;
+        }
+        Tex *t = tex_ptr(last_presented_);
+        // A multisampled back buffer (the game's antialiasing, gfx_fsaa) has
+        // its 3D resolved into `image` at the end of every pass (begin_pass),
+        // so it is split as any other; the interface then draws single-sampled
+        // at full size. Before, it was left whole at the 3D's share, interface
+        // and all (the text soft on a phone in performance mode).
+        if (!t || !t->image || !t->sample_view || t->scale >= 1.0f || !t->info.bgra8() ||
+            t->desc.kind != HOST_D9_TEX_2D) {
+            why(1, !t || !t->image ? "no image" : !t->sample_view ? "no sampled view" : t->scale >= 1.0f ? "full size"
+                   : !t->info.bgra8() ? "not BGRA8" : "not 2D");
+            return;
+        }
+        const uint32_t w = t->desc.width, h = t->desc.height, iw = t->width, ih = t->height;
+        if (!w || !h || !iw || !ih) {
+            why(3, "no size");
+            return;
+        }
+        end_pass();
+        if (!split_hi_.image || split_hi_.desc.id != t->desc.id || split_hi_.width != w || split_hi_.height != h) {
+            retire_tex(split_hi_);
+            split_hi_ = Tex{};
+            split_hi_.desc = t->desc;
+            split_hi_.info = t->info;
+            if (!make_image(w, h, 1, 1, t->info.format,
+                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                            1, false, &split_hi_.image, &split_hi_.memory)) {
+                split_hi_ = Tex{};
+                why(2, "the full-size target could not be made");
+                return;
+            }
+            split_hi_.width = w;
+            split_hi_.height = h;
+            split_hi_.sample_view = make_view(split_hi_, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1, true);
+            fprintf(stderr, "d3d9 vulkan: split frame: 3D in %ux%u, upscaled to %ux%u for the interface\n", iw, ih,
+                    w, h);
+        }
+        const VkDescriptorSet set = upscale_set(t->sample_view);
+        if (!set)
+            return;
+        begin_frame();
+        all_barrier();
+        t->used = t->drawn = serial_;
+        split_hi_.used = split_hi_.drawn = serial_;
+        std::swap(*t, split_hi_);
+        split_bb_ = last_presented_;
+        split_clear_depth_ = true;
+        // Drawn as the first thing in the interface's own pass (the target the 3D had, at full
+        // size now): two passes would write the whole screen to memory and read it back between.
+        HostD9Target target = screen_target_;
+        if (target.color[0].id != split_bb_) {
+            target = HostD9Target{};
+            target.color[0].id = split_bb_;
+        }
+        if (!begin_pass(target, false, nullptr, false, 0, false, 0, true))
+            return;
+        draw_screen(screen_pipeline(up_fs_, 1, pass_depth_view_), set, iw, ih);
+        if (!hold_)
+            end_pass();
+    }
+
+    // The back buffer back at its own, smaller texture.
+    void split_restore() {
+        if (!split_bb_)
+            return;
+        if (Tex *t = tex_ptr(split_bb_))
+            std::swap(*t, split_hi_);
+        split_bb_ = 0;
+        split_clear_depth_ = false;
+    }
+
     void follow_drawable() {
         const float want = wanted_scale();
         if (want <= 0 || std::fabs(want - scale_) < 0.01f) {
@@ -2700,6 +3762,7 @@ class VkRenderer final : public D9Backend {
         for (auto &kv : fitted_depth_) {
             Fitted f = kv.second;
             VkDevice vk = vk_;
+            across_.erase(f.view);
             bury(serial_ + 1, [vk, f] {
                 vkDestroyImageView(vk, f.view, nullptr);
                 vkDestroyImage(vk, f.image, nullptr);
@@ -2707,14 +3770,37 @@ class VkRenderer final : public D9Backend {
             });
         }
         fitted_depth_.clear();
+        // Only what changes its size is made again, and it takes its picture along: a game redraws
+        // some targets rarely. Heroes V keeps the shadows of what stands still in one until the
+        // camera moves, and with that one emptied the whole map stood in the shade after the
+        // screen was turned.
         std::vector<HostD9TextureDesc> again;
-        for (auto &kv : textures_)
-            if (kv.second.scale != 1.0f ||
-                ((kv.second.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH)) &&
-                 kv.second.desc.kind == HOST_D9_TEX_2D))
-                again.push_back(kv.second.desc);
-        for (const HostD9TextureDesc &d : again)
+        for (auto &kv : textures_) {
+            const Tex &t = kv.second;
+            const bool target = t.depth || (t.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH));
+            if (target && t.desc.kind == HOST_D9_TEX_2D && (!t.image || target_scale(t.desc, t.depth) != t.scale))
+                again.push_back(t.desc);
+        }
+        for (const HostD9TextureDesc &d : again) {
+            constexpr uint32_t kOld = 0xfffffffeu; // no id of the game's
+            Tex old = textures_[d.id];
+            textures_[d.id] = Tex{};
             define(d);
+            if (old.image && !old.depth && !old.info.block && old.samples <= 1) {
+                begin_frame();
+                all_barrier(); // after define's clear
+                textures_[kOld] = old;
+                const int32_t all[4] = {0, 0, (int32_t)d.width, (int32_t)d.height};
+                HostD9Surface from{}, to{};
+                from.id = kOld;
+                to.id = d.id;
+                stretch(from, all, to, all, 2);
+                all_barrier();
+                old = textures_[kOld];
+                textures_.erase(kOld);
+            }
+            retire_tex(old);
+        }
         fprintf(stderr, "d3d9: render targets now at %.2fx the game's size\n", scale_);
     }
 
@@ -2766,11 +3852,6 @@ class VkRenderer final : public D9Backend {
     }
 
     // ---- state -------------------------------------------------------------------
-    struct Placeholder {
-        VkImage image = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-    };
     struct Fitted {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -2793,8 +3874,13 @@ class VkRenderer final : public D9Backend {
     VulkanDevice *dev_;
     VkDevice vk_;
     VkPhysicalDeviceProperties props_{};
+    uint32_t pass_draws_ = 0, pass_ops_ = 0;
+    int pass_ended_by_ = 0;
+    std::map<int, uint32_t> pass_breaks_[2];
+    uint64_t stamp_end_ = 0, stamp_told_ = 0; // count_gpu_time
+    double stamp_ms_ = 0;
     bool ok_ = false;
-    bool bc_ = false, wireframe_ = false, precise_ = false, independent_blend_ = false,
+    bool bc_ = false, astc_ = false, wireframe_ = false, precise_ = false, independent_blend_ = false,
          anisotropy_ = false;
     bool bgra_vertex_ = false;
     bool vfetch_ = false, vertex_stores_ = false;
@@ -2813,9 +3899,23 @@ class VkRenderer final : public D9Backend {
     std::deque<Frame *> in_flight_;
     Frame *cur_ = nullptr;
     uint64_t serial_ = 0, completed_ = 0;
+    uint64_t asked_ = 0; // event_done: the mark last asked about
     std::vector<Grave> graves_;
 
     bool in_pass_ = false;
+    // Only a tile-based GPU gains by it. RECOMP_GPU_HOLD=0: every pass writes its samples and depth.
+#ifdef __ANDROID__
+    bool hold_allowed_ = true;
+#else
+    bool hold_allowed_ = false;
+#endif
+    bool hold_ = false;
+    VkCommandBuffer held_cb_ = VK_NULL_HANDLE; // the pass being recorded, when held back
+    Held holding_;
+    std::vector<Held> held_;
+    std::unordered_map<VkImageView, Across> across_;
+    bool pass_depth_own_ = false, reload_ = false;
+    HostD9Target screen_target_{}; // the back buffer's last pass with a depth buffer
     HostD9Target pass_target_{};
     Tex *pass_color_[4] = {};
     VkFormat pass_formats_[4] = {};
@@ -2828,7 +3928,37 @@ class VkRenderer final : public D9Backend {
     EncoderState es_;
 
     bool scale_chosen_ = false;
+    // mods_shadow_quality; RECOMP_D3D9_SHADOWS 0..2 overrides it, 3 also takes the wider kernel.
+    // Read when the game first draws or makes a texture: the renderer is there before the settings are.
+    int shadow_quality() {
+        if (shadow_quality_ < 0) {
+            const char *v = recomp_env("D3D9_SHADOWS");
+            shadow_quality_ = v && *v ? std::clamp(atoi(v), 0, 3) : mods_shadow_quality();
+        }
+        return shadow_quality_;
+    }
+    int shadow_quality_ = -1;
     uint32_t base_rows_ = 0;
+    uint32_t base_cols_ = 0;      // the back buffer's width, beside base_rows_
+    uint32_t last_presented_ = 0; // the back buffer, as Present names it
+    // The split frame (scene_end): the upscaler's pipeline and its sets, the
+    // back buffer's full-size texture (swapped in from scene_end to Present).
+    bool upscale_ok_ = false;
+    VkShaderModule up_vs_ = VK_NULL_HANDLE, up_fs_ = VK_NULL_HANDLE, copy_fs_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout up_dsl_ = VK_NULL_HANDLE;
+    VkPipelineLayout up_layout_ = VK_NULL_HANDLE;
+    std::unordered_map<uint32_t, VkPipeline> screen_pipes_; // screen_pipeline
+    VkDescriptorPool up_pool_ = VK_NULL_HANDLE;
+    VkSampler up_sampler_ = VK_NULL_HANDLE;
+    std::unordered_map<VkImageView, VkDescriptorSet> up_sets_;
+    Tex split_hi_;
+    uint32_t split_bb_ = 0;
+    bool split_clear_depth_ = false;
+    uint32_t capped_rows_ = 0;
+    // Each shader module's GLSL, and those that fetch their own vertices:
+    // what a driver that crashes compiling a pipeline was given.
+    std::unordered_map<VkShaderModule, std::string> module_source_;
+    std::unordered_set<VkShaderModule> vfetch_modules_; // the last target height the drawable capped (logged once)
     int rescale_frames_ = 0;
     float scale_ = recomp_env("D3D9_SCALE")
                        ? std::max(1.0f, std::min(8.0f, (float)atof(recomp_env("D3D9_SCALE"))))
@@ -2845,8 +3975,8 @@ class VkRenderer final : public D9Backend {
     std::unordered_map<uint64_t, VkSampler> samplers_;
     VkSampler shadow_sampler_ = VK_NULL_HANDLE;
     std::unordered_map<uint64_t, Fitted> fitted_depth_;
-    Placeholder black_, black_cube_, far_depth_, kept_;
-    uint32_t kept_w_ = 0, kept_h_ = 0;
+    Placeholder black_, black_cube_, far_depth_, kept_, again_;
+    uint32_t kept_w_ = 0, kept_h_ = 0, again_w_ = 0, again_h_ = 0;
     std::vector<uint8_t> scratch_;
     std::unordered_map<uint32_t, Query> queries_;
     uint32_t query_ = 0;
@@ -2863,6 +3993,7 @@ class VkRenderer final : public D9Backend {
     uint64_t probe_frame_ =
         recomp_env("D3D9_PROBE") ? strtoull(recomp_env("D3D9_PROBE"), nullptr, 10) : 0;
 };
+
 
 } // namespace
 

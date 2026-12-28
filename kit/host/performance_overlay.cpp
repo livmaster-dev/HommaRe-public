@@ -9,6 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 
+// The host's extra line for RECOMP_FPS_LOG (sdl/main.cpp, Android: thermal status and the
+// fastest core's frequency cap), printed right after the fps line. Nothing elsewhere.
+extern "C" __attribute__((weak)) void host_perf_log_extra(void) {}
+
 namespace {
 struct Canvas {
     std::vector<uint8_t> &px;
@@ -48,21 +52,6 @@ PerformanceOverlay::~PerformanceOverlay() {
 // 50 ms scale and marks samples exceeding the selected frame budget.
 void PerformanceOverlay::update(gpu::Device *device, const FramePacingSnapshot &s, int mode,
                                 int limit, const CaptureMarker &capture, uint64_t presenter_frame) {
-    // RECOMP_FPS_LOG=N: every N seconds the numbers the overlay shows also go to
-    // stderr, so a run can be measured without reading the screen.
-    static const double log_every = [] {
-        const char *v = getenv("RECOMP_FPS_LOG");
-        return v ? atof(v) : 0.0;
-    }();
-    if (log_every > 0) {
-        static auto last = std::chrono::steady_clock::now();
-        const auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration<double>(now - last).count() >= log_every) {
-            last = now;
-            fprintf(stderr, "fps: new %.1f display %.1f frame %.1f ms p95 %.1f ms gpu %.1f ms\n",
-                    s.new_fps, s.display_fps, s.median_ms, s.p95_ms, s.gpu_ms);
-        }
-    }
     const int base_used = mode == 2 ? height : 88;
     const int used = base_used + (capture.enabled ? 80 : 0);
     pixels_.assign(size_t(width) * used * 4, 0);
@@ -125,6 +114,23 @@ void PerformanceOverlay::update(gpu::Device *device, const FramePacingSnapshot &
 void PerformanceOverlay::draw(gpu::Device *device, gpu::CommandBuffer cb, gpu::Texture target,
                               int w, int h, const FramePacingSnapshot &s, double now, int mode,
                               int limit, const CaptureMarker &capture, uint64_t presenter_frame) {
+    // RECOMP_FPS_LOG=N: every N seconds the numbers the overlay shows also go to
+    // stderr, so a run can be measured without reading the screen, the overlay
+    // shown or not (a player's build has none).
+    static const double log_every = [] {
+        const char *v = getenv("RECOMP_FPS_LOG");
+        return v ? atof(v) : 0.0;
+    }();
+    if (log_every > 0) {
+        static auto last = std::chrono::steady_clock::now();
+        const auto t = std::chrono::steady_clock::now();
+        if (std::chrono::duration<double>(t - last).count() >= log_every) {
+            last = t;
+            fprintf(stderr, "fps: new %.1f display %.1f frame %.1f ms p95 %.1f ms gpu %.1f ms\n",
+                    s.new_fps, s.display_fps, s.median_ms, s.p95_ms, s.gpu_ms);
+            host_perf_log_extra();
+        }
+    }
     if (capture.enabled && !mode)
         mode = 1;
     if (!mode || !device || !target || !cb || w <= 0 || h <= 0)

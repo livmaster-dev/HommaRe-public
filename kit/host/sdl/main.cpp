@@ -126,6 +126,18 @@ enum {
     WM_MOUSEWHEEL_ = 0x020a,
 };
 
+// An instrumented build's profile (RECOMP_PGO=generate): named and written
+// here, defined below outside the file's own namespace (pause_save in
+// platform_ui_desktop.cpp writes it too). Not on Apple, whose linker takes no
+// weak reference to what no library has.
+#ifndef __APPLE__
+#define HOST_PGO_RUNTIME 1
+extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
+extern "C" void __llvm_profile_set_filename(const char *) __attribute__((weak));
+#endif
+void host_pgo_name(const std::string &data_root);
+void host_pgo_write();
+
 namespace {
 
 SDL_Window *g_window = nullptr;
@@ -305,7 +317,25 @@ void window_sizes(int *bw, int *bh, int *dw, int *dh) {
     if (!g_window)
         return;
     SDL_GetWindowSize(g_window, bw, bh);
+#ifdef __ANDROID__
+    // The size in pixels goes through the display and a property of it, and a
+    // frame asks several times: the answer holds for a tenth of a second while
+    // the size in points stays.
+    static thread_local struct {
+        int bw = 0, bh = 0, dw = 0, dh = 0;
+        uint64_t at = 0;
+    } last;
+    const uint64_t now = os_monotonic_ns();
+    if (last.at && last.bw == *bw && last.bh == *bh && now - last.at < 100000000ull) {
+        *dw = last.dw;
+        *dh = last.dh;
+        return;
+    }
     SDL_GetWindowSizeInPixels(g_window, dw, dh);
+    last = {*bw, *bh, *dw, *dh, now};
+#else
+    SDL_GetWindowSizeInPixels(g_window, dw, dh);
+#endif
 }
 
 // The presenter's game rectangle for a drawable of dw x dh (present.h): in
@@ -906,7 +936,12 @@ void apply_key(uint16_t key, bool down, uint32_t character, uint32_t flags) {
     // a modifier held across a focus change can be noticed. A diff, so it
     // emits nothing when the state already agrees.
     host_gate_sync_modifiers(flags);
-    host_key_event(key, down, character);
+    const bool consumed = host_key_event(key, down, character);
+    // RECOMP_TRACE_KEYS: what the guest is handed of each key.
+    static const bool trace_keys = recomp_env("TRACE_KEYS") != nullptr;
+    if (trace_keys)
+        fprintf(stderr, "[host] key %#x %s to the guest%s (vk %#x dik %#x)\n", key, down ? "down" : "up",
+                consumed ? ": consumed by the host" : "", host_vk_from_mac(key), host_dik_from_mac(key));
 }
 
 // A modifier key is an ordinary key event to SDL; the host diffs modifier
@@ -1670,6 +1705,10 @@ static bool desktop_view_event(const SDL_Event &event) {
 // One SDL event, translated into both of the input paths the game reads: the
 // DirectInput device state, and the Win32 message queue.
 void handle_event(const SDL_Event &event) {
+    static const bool trace_keys = recomp_env("TRACE_KEYS") != nullptr;
+    if (trace_keys && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP))
+        fprintf(stderr, "[host] key %s scancode %d key %#x\n", event.type == SDL_EVENT_KEY_DOWN ? "down" : "up",
+                (int)event.key.scancode, (unsigned)event.key.key);
     if (platform_ui_handle_lifecycle(event))
         return;
     if (handle_editor_event(event))
@@ -2121,6 +2160,7 @@ std::vector<AutoInput> parse_auto_input(const char *spec) {
 // gesture, made of the SDL finger events a screen sends and handled as they
 // are (the gesture mapper, the on-screen controls):
 //   tap X Y | hold X Y MS | drag X0 Y0 X1 Y1 MS | tap2 X0 Y0 X1 Y1 | wait MS
+//   pinch X Y R0 R1 MS: two fingers level around X, Y, from R0 to R1 off it
 // X, Y window points, or fractions of the window when at most 1. The lines
 // run one after another.
 struct ScriptFinger {
@@ -2180,6 +2220,21 @@ void touch_script_tick() {
                     due.push_back({t + 80 * ms, SDL_EVENT_FINGER_UP, id2, fx(c), fy(d)});
                     due.push_back({t + 90 * ms, SDL_EVENT_FINGER_UP, id, fx(a), fy(b)});
                     t += 300 * ms;
+                } else if (k == "pinch" && n >= 6) {
+                    const SDL_FingerID id2 = next_id++;
+                    const float cx = fx(a), cy = fy(b), r0 = fx(c), r1 = fx(d);
+                    due.push_back({t, SDL_EVENT_FINGER_DOWN, id, cx - r0, cy});
+                    due.push_back({t + 20 * ms, SDL_EVENT_FINGER_DOWN, id2, cx + r0, cy});
+                    const int steps = std::max(2, (int)(e / 16));
+                    for (int i = 1; i <= steps; ++i) {
+                        const float r = r0 + (r1 - r0) * float(i) / float(steps);
+                        const uint64_t at = t + 40 * ms + (uint64_t)(e * i / steps) * ms;
+                        due.push_back({at, SDL_EVENT_FINGER_MOTION, id, cx - r, cy});
+                        due.push_back({at, SDL_EVENT_FINGER_MOTION, id2, cx + r, cy});
+                    }
+                    due.push_back({t + (uint64_t)e * ms + 80 * ms, SDL_EVENT_FINGER_UP, id, cx - r1, cy});
+                    due.push_back({t + (uint64_t)e * ms + 100 * ms, SDL_EVENT_FINGER_UP, id2, cx + r1, cy});
+                    t += (uint64_t)e * ms + 300 * ms;
                 } else if (k == "wait" && n >= 2) {
                     t += (uint64_t)a * ms;
                 } else if (cmd[0] && cmd[0] != '#') {
@@ -2335,9 +2390,14 @@ int service(double seconds) {
     bool first = true;
     for (;;) {
         bool got;
-        if (first && seconds > 0.0)
+        if (first && seconds > 0.0) {
+#ifdef __ANDROID__
+            // SDL waits whole milliseconds: the last part of one is slept here, not polled away.
+            if (seconds < 0.001)
+                SDL_DelayNS(Uint64(seconds * 1e9));
+#endif
             got = SDL_WaitEventTimeout(&event, int(seconds * 1000.0));
-        else
+        } else
             got = SDL_PollEvent(&event);
         first = false;
         if (!got)
@@ -2374,6 +2434,18 @@ controls::Screen controls_screen() {
     return s;
 }
 
+// Points per unit of the window's size (and of the safe area SDL gives): 1
+// where SDL gives the window in points, as on the Mac and iOS; Android gives
+// it in pixels, a point being the display's density.
+double window_unit_points() {
+#ifdef __ANDROID__
+    const float s = g_window ? SDL_GetWindowDisplayScale(g_window) : 1.0f;
+    return s >= 1 ? 1.0 / s : 1.0;
+#else
+    return 1.0;
+#endif
+}
+
 // The window's form: phone-sized on a phone when its shorter side is under
 // 600 points (the on-screen controls' tablet threshold, controls/
 // layout_store.cpp form_for), else a tablet's, as a foldable iPhone's opened
@@ -2382,14 +2454,15 @@ void note_phone_form() {
     int w = 0, h = 0;
     if (g_window)
         SDL_GetWindowSize(g_window, &w, &h);
-    const bool phone = platform_ui_phone() && w > 0 && h > 0 && std::min(w, h) < 600;
+    const double unit = window_unit_points();
+    const bool phone = platform_ui_phone() && w > 0 && h > 0 && std::min(w, h) * unit < 600;
     if (phone != g_phone_form.load()) {
         g_phone_form.store(phone);
         g_display_generation.fetch_add(1);
         fprintf(stderr, "[host] window %dx%d pt: %s form\n", w, h, phone ? "phone" : "tablet");
     }
     const PointRect game = game_rect_points();
-    const PicturePoints p = {float(std::max(game.w, game.h)), float(std::min(game.w, game.h))};
+    const PicturePoints p = {float(std::max(game.w, game.h) * unit), float(std::min(game.w, game.h) * unit)};
     const PicturePoints old = g_picture_points.load();
     if (p.w != old.w || p.h != old.h) {
         g_picture_points.store(p);
@@ -2430,7 +2503,7 @@ void publish_safe_insets() {
                     fprintf(stderr, "[host] system safe area of the picture: %.0f,%.0f,%.0f,%.0f pt of %dx%d\n",
                             l, t, r, b, w, h);
                 }
-                (side < 0 ? r : l) = far;
+                (side < 0 ? r : l) = far / window_unit_points();
                 // A camera in a corner (a foldable's closed screen) hides a
                 // corner of the picture, not a band down its side: that side
                 // keeps the corner's margin only.
@@ -2858,6 +2931,12 @@ void apply_window_mode() {
     int request = host_display_take_window();
     if (request >= 0)
         g_wanted_window_mode = request;
+#ifdef __ANDROID__
+    // A phone or tablet has no window but the screen: a windowed mode the
+    // game asks for would only bring the system's bars back over it.
+    if (platform_ui_touch_device())
+        g_wanted_window_mode = 2;
+#endif
     if (!g_window || g_fullscreen_transition)
         return;
     if (window_fullscreen()) {
@@ -2958,7 +3037,8 @@ void follow_screen() {
     const int w = g_fullscreen_w.load(), h = g_fullscreen_h.load();
     if (!allowed || !main_window || w <= 0 || h <= 0)
         return;
-    const int lw = std::max(w, h), lh = std::min(w, h);
+    int lw = 0, lh = 0;
+    host_landscape_screen_size(w, h, &lw, &lh);
     static int known_w = 0, known_h = 0, want_w = 0, want_h = 0;
     static uint64_t since = 0;
     if (!known_w) { // the screen the game started on
@@ -2997,9 +3077,30 @@ void follow_screen() {
     post(0x0005 /* WM_SIZE */, 0 /* SIZE_RESTORED */, (uint32_t(lh) << 16) | (uint32_t(lw) & 0xffff));
 }
 
+// An instrumented build (RECOMP_PGO=generate, Android): the profile runtime
+// writes at a clean exit, which an app the system closes never makes, so it
+// is named into the app's files (<files>/pgo/<pid>.profraw) and written as
+// the app goes to the background (platform_ui_desktop.cpp pause_save) and
+// every 30 seconds. Nothing in a plain build: the runtime is not there.
+static void pgo_tick() {
+#ifdef HOST_PGO_RUNTIME
+    if (!__llvm_profile_write_file)
+        return;
+    static uint64_t next = 0;
+    const uint64_t now = os_monotonic_ns();
+    if (!next)
+        next = now + 30000000000ull;
+    if (now >= next) {
+        next = now + 30000000000ull;
+        host_pgo_write();
+    }
+#endif
+}
+
 void pump() {
     if (!on_host_thread())
         return;
+    pgo_tick();
     // First: anything an idle slice decoded but could not apply. This thread
     // reached here through the guest's own clock read, so it holds the baton
     // and a mod callback dispatched from here is serialised against every
@@ -3099,6 +3200,7 @@ void report(FILE *out, bool abnormal) {
 [[maybe_unused]] static const char *const kLauncherKeys[] = {
     "host.display/frame_limit",    "host.display/energy_saver", "host.display/idle_frames",
     "host.display/render_quality", "host.touch/camera_buttons", "host.touch/hotkeys",
+    "host.display/shadows",
     "host.input/trackpad_camera",  "host.display/metal_hud",    "homm5.perf/gpu_skin",
     "host.touch/battle_cells",     "host.touch/native",         "host.ui/phone_interface",
     "host.audio/silent_mode",      "homm5.wide/ui_bounds",      "host.ui/native_menus"};
@@ -3118,13 +3220,23 @@ static const char *const kIntroFiles[] = {"video/intro.xml", "video/intro_a1.xml
 #if defined(RECOMP_GAME_MODULES)
 // A multi-game app (RECOMP_GAME_MODULES): the other games' modules sit in the
 // app's Frameworks as libgame.<id>.dylib, on Linux in modules/ beside the
-// executable as libgame.<id>.so (tools/assemble_games.py).
+// executable as libgame.<id>.so, on Android beside libmain.so in the APK's
+// native library folder (tools/assemble_games.py).
 #ifdef __APPLE__
 static const char kModuleSuffix[] = ".dylib";
 #else
 static const char kModuleSuffix[] = ".so";
 #endif
 static std::string modules_dir() {
+#ifdef __ANDROID__
+    // The process is the system's app_process: this library's own folder,
+    // where the system unpacked the APK's libraries at install.
+    Dl_info info{};
+    if (!dladdr(reinterpret_cast<const void *>(&modules_dir), &info) || !info.dli_fname)
+        return "";
+    const std::string lib = info.dli_fname;
+    return lib.substr(0, lib.find_last_of('/'));
+#endif
     char path[4096];
     if (os_exe_path(path, sizeof path) != 0)
         return "";
@@ -3259,6 +3371,19 @@ static void module_take_launcher_choices() {
 #endif
 
 static void module_prepare() {
+#ifdef __ANDROID__
+    // The app that loaded this module named its own folders in the
+    // environment (main): a module's resources are modules/<app name> in the
+    // app's external files folder (RecompActivity unpacks the APK's there)
+    // and its profile is profiles/<app name> beside the app's profile/.
+    if (const char *external = SDL_GetAndroidExternalStoragePath(); external && *external) {
+        const std::string base = external;
+        os_setenv("RECOMP_RESOURCES_DIR", (base + "/modules/" RECOMP_APP_NAME).c_str());
+        os_setenv("RECOMP_PROFILE_DIR", (base + "/profiles/" RECOMP_APP_NAME).c_str());
+    }
+    os_setenv("RECOMP_MODULE", "1");
+    return;
+#endif
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void *>(&module_prepare), &info) && info.dli_fname) {
         std::string dir = info.dli_fname;
@@ -3392,7 +3517,7 @@ static void apply_game_root(const std::string &exe, const std::string &chosen_ro
     }
 }
 
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
 // game.toml [ios] cfg_seeds: a config file the install lacks, copied from the
 // one it is made from, so that its cfg_defaults below have a file to go in.
 static void apply_cfg_seeds(const std::string &root) {
@@ -3426,9 +3551,98 @@ static void apply_cfg_seeds(const std::string &root) {
     }
 }
 
+// One "setvar key = value" line of a game config file, set when it differs;
+// the line is added when missing, and the file made when `make` allows.
+static void set_cfg_var(const std::string &path, const std::string &key, const std::string &value,
+                        const std::string &label, bool make = true) {
+    FILE *f = fopen(path.c_str(), "rb");
+    std::string text;
+    if (f) {
+        char buf[4096];
+        for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;)
+            text.append(buf, n);
+        fclose(f);
+    } else if (!make) {
+        return;
+    }
+    const std::string want = "setvar " + key + " = " + value;
+    std::string out;
+    bool found = false, changed = false;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = nl == std::string::npos ? text.size() : nl + 1;
+        const bool cr = !line.empty() && line.back() == '\r';
+        if (cr)
+            line.pop_back();
+        if (line.rfind("setvar " + key + " ", 0) == 0) {
+            found = true;
+            if (line != want) {
+                line = want;
+                changed = true;
+            }
+        }
+        out += line + (cr ? "\r" : "") + (nl == std::string::npos ? "" : "\n");
+    }
+    if (!found) {
+        out += want + "\r\n";
+        changed = true;
+    }
+    if (changed && (f = fopen(path.c_str(), "wb"))) {
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+        fprintf(stderr, "[ios] %s: %s\n", label.c_str(), want.c_str());
+    }
+}
+
+// The player's profiles' copies of a config file (`name`, e.g. user_a1.cfg):
+// <profile>/Documents/My Games/<game>[/<expansion>]/Profiles/<player>/<name>.
+static std::vector<std::string> player_cfgs(const std::string &name) {
+    std::vector<std::string> found;
+    auto list = [](const std::string &dir) {
+        std::vector<std::string> names;
+        os_listdir(
+            dir.c_str(),
+            [](const char *n, void *user) {
+                if (strcmp(n, ".") != 0 && strcmp(n, "..") != 0)
+                    static_cast<std::vector<std::string> *>(user)->push_back(n);
+                return 0;
+            },
+            &names);
+        return names;
+    };
+    // Profiles sits two levels down at most (Hammers of Fate's is under the
+    // base game's folder).
+    std::vector<std::string> dirs = {host_layout().profile_dir + "/Documents/My Games"};
+    for (int depth = 0; depth < 3 && !dirs.empty(); ++depth) {
+        std::vector<std::string> next;
+        for (const std::string &dir : dirs)
+            for (const std::string &n : list(dir)) {
+                const std::string sub = dir + "/" + n;
+                OsStat st{};
+                if (os_stat(sub.c_str(), &st) != 0 || !st.is_dir)
+                    continue;
+                if (n != "Profiles") {
+                    next.push_back(sub);
+                    continue;
+                }
+                for (const std::string &player : list(sub)) {
+                    const std::string cfg = sub + "/" + player + "/" + name;
+                    if (os_stat(cfg.c_str(), &st) == 0 && !st.is_dir)
+                        found.push_back(cfg);
+                }
+            }
+        dirs.swap(next);
+    }
+    return found;
+}
+
 // game.toml [ios] cfg_defaults: a touch device's own starting settings, set in
 // the game's config files ("setvar key = value") of the imported copy before
 // the game reads them. Only those lines change, and only when they differ.
+// An Android phone or tablet takes them too, so the game draws at the
+// screen's size there as well; a Chromebook's window keeps the game's own.
 static void apply_cfg_defaults(const std::string &exe) {
     const char *root_env = recomp_env("GAME_ROOT");
     std::string root = root_env && *root_env ? root_env : exe.substr(0, exe.find_last_of('/'));
@@ -3465,49 +3679,27 @@ static void apply_cfg_defaults(const std::string &exe) {
                 if (dw <= 0 || dh <= 0)
                     continue;
             }
-            int32_t w = 0, h = 0;
-            host_display_screen_mode(dw, dh, std::min(dw, dh), &w, &h);
+            int w = 0, h = 0;
+            host_landscape_screen_size(dw, dh, &w, &h);
             value = std::to_string(w) + "x" + std::to_string(h);
+            fprintf(stderr, "[host] %s %s = %s (screen %dx%d)\n", rec.substr(0, t1).c_str(),
+                    key.c_str(), value.c_str(), dw, dh);
         }
         // A file neither the install nor a seed has (the Hungarian Heroes V
         // ships no user.cfg) is made with these lines alone: the game takes its
         // defaults for the rest, as it would before writing one.
-        FILE *f = fopen(path.c_str(), "rb");
-        std::string text;
-        if (f) {
-            char buf[4096];
-            for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;)
-                text.append(buf, n);
-            fclose(f);
-        }
-        const std::string want = "setvar " + key + " = " + value;
-        std::string out;
-        bool found = false, changed = false;
-        size_t pos = 0;
-        while (pos < text.size()) {
-            size_t nl = text.find('\n', pos);
-            std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-            pos = nl == std::string::npos ? text.size() : nl + 1;
-            const bool cr = !line.empty() && line.back() == '\r';
-            if (cr)
-                line.pop_back();
-            if (line.rfind("setvar " + key + " ", 0) == 0) {
-                found = true;
-                if (line != want) {
-                    line = want;
-                    changed = true;
-                }
-            }
-            out += line + (cr ? "\r" : "") + (nl == std::string::npos ? "" : "\n");
-        }
-        if (!found) {
-            out += want + "\r\n";
-            changed = true;
-        }
-        if (changed && (f = fopen(path.c_str(), "wb"))) {
-            fwrite(out.data(), 1, out.size(), f);
-            fclose(f);
-            fprintf(stderr, "[ios] %s: %s\n", rec.substr(0, t1).c_str(), want.c_str());
+        set_cfg_var(path, key, value, rec.substr(0, t1));
+        // The screen's size goes in the player's own profiles too: once a
+        // profile exists the game reads its config from Documents/My Games
+        // (Profiles/<name>/user.cfg), not the install's default one. A
+        // resolution saved there on another screen (a foldable's cover) is not
+        // among the modes this screen offers, and the game then falls back to
+        // 1024x768 and saves that for good. Its options offer no resolution on
+        // a touch device (MobileOptions), so the screen's is the only one.
+        if (rec.substr(t2 + 1) == "screen") {
+            const std::string name = path.substr(path.find_last_of('/') + 1);
+            for (const std::string &own : player_cfgs(name))
+                set_cfg_var(own, key, value, own.substr(own.find("/My Games/") + 1), false);
         }
     }
 }
@@ -3737,7 +3929,8 @@ int main(int argc, char **argv) {
     std::string game_error;
 #ifdef __ANDROID__
     platform_ui_init_hints(); // stdout and stderr reach logcat from here on
-    (void)exe_flag;           // The mobile app always uses its own external data root.
+    // The app uses its own external data root; only a game module is handed
+    // an executable, the one the app's launcher picked (run_game_module).
     // SDL's Java glue has initialized the app-specific external files path
     // before SDL_main. Resolve it before host_layout caches a profile path.
     const char *external = SDL_GetAndroidExternalStoragePath();
@@ -3748,6 +3941,7 @@ int main(int argc, char **argv) {
     } else {
         const std::string data_root = external;
         recomp_env_apply_file((data_root + "/switches.txt").c_str());
+        host_pgo_name(data_root);
         const char *profile = recomp_env("PROFILE_DIR");
         if (!profile || !*profile)
             os_setenv("RECOMP_PROFILE_DIR", (data_root + "/profile").c_str());
@@ -3758,7 +3952,8 @@ int main(int argc, char **argv) {
         const char *resources = recomp_env("RESOURCES_DIR");
         if (!resources || !*resources)
             os_setenv("RECOMP_RESOURCES_DIR", data_root.c_str());
-        game = game_path_resolve(nullptr, data_root.c_str());
+        game = exe_flag && *exe_flag ? game_path_resolve(exe_flag)
+                                     : game_path_resolve(nullptr, data_root.c_str());
         // Missing data is the launcher's to explain and import.
         if (!game.exe.empty())
             SDL_Log("[android] game data: %s", game.exe.c_str());
@@ -3838,6 +4033,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, RECOMP_APP_NAME ": SDL_Init failed: %s\n", SDL_GetError());
         return 3;
     }
+#ifdef __ANDROID__
+    // SDL 3.4 ends every pump by queueing a poll sentinel, and on Android queueing anything ends the wait
+    // for events: SDL_WaitEventTimeout wakes itself and spins to its deadline, a core at full clock through
+    // every pause of the frame limit. Without the sentinel (which only bounds an SDL_PollEvent loop) it sleeps.
+    SDL_SetEventEnabled(SDL_EVENT_POLL_SENTINEL, false);
+#endif
     os_audio_on_service_restart(audio_service_restarted);
     // While the settings page is up it owns the pad; the game sees nothing held.
     controls::gamepad_set_suppressed_query([] { return host_page_visible(); });
@@ -3856,10 +4057,10 @@ int main(int argc, char **argv) {
             auto platform = launcher::make_platform(g_window);
             launcher::RunOptions options;
             options.known = game.exe;
-            options.unplayable =
-                std::string("This device has no usable ") + gpu::default_backend_name() +
-                " graphics, which the game needs" +
-                (strcmp(gpu::default_backend_name(), "vulkan") == 0 ? " (Vulkan 1.1)." : ".");
+            // The backend's name is "none" here whenever none could start:
+            // name the graphics the build draws with instead.
+            options.unplayable = std::string("This device has no usable ") + gpu::graphics_needed() +
+                                 " graphics, which the game needs.";
             if (const char *keys = recomp_env("LAUNCHER_KEYS"))
                 options.keys = keys;
             if (const char *dump = recomp_env("LAUNCHER_DUMP")) {
@@ -3969,6 +4170,9 @@ int main(int argc, char **argv) {
     apply_game_root(exe, chosen_root);
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     apply_cfg_defaults(exe);
+#elif defined(__ANDROID__)
+    if (platform_ui_touch_device())
+        apply_cfg_defaults(exe);
 #endif
     {
         // game.toml [texts]: the game's own words changed where they name
@@ -3979,9 +4183,20 @@ int main(int argc, char **argv) {
         platform_ui_seed_profile(host_layout().profile_dir);
         // game.toml ui_mods: the interface mods (wide screen, the phone's and
         // the touch screen's), made from this install with the recipes the
-        // app carries.
-        host_ui_mods(root, host_layout().profile_dir, host_resource("ui-mods"),
-                     platform_ui_phone_interface(), g_touch.native());
+        // app carries. An app for both kinds of device (Android: a Chromebook
+        // or a phone) carries a touch screen's apart, in ui-mods-touch; the
+        // mods only the other set makes leave the profile.
+        std::string recipes = host_resource("ui-mods"), other;
+        const std::string touch = host_resource("ui-mods-touch");
+        OsStat st{};
+        if (!touch.empty() && os_stat(touch.c_str(), &st) == 0 && st.is_dir) {
+            other = platform_ui_touch_device() ? recipes : touch;
+            if (platform_ui_touch_device())
+                recipes = touch;
+        }
+        host_ui_mods_retire(host_layout().profile_dir, other, recipes);
+        host_ui_mods(root, host_layout().profile_dir, recipes, platform_ui_phone_interface(),
+                     g_touch.native());
         host_text_overrides(root, host_layout().profile_dir, RECOMP_TEXTS_PAK, RECOMP_TEXTS_FILES,
                             RECOMP_TEXTS_REPLACE);
     }
@@ -4156,7 +4371,244 @@ extern "C" int host_display_screen_size(int *w, int *h) {
     const int sw = g_screen_w.load(), sh = g_screen_h.load();
     if (!w || !h || sw <= 0 || sh <= 0)
         return 0;
-    // Never a portrait screen: the game's image goes above the controls.
+    // Never a phone's portrait screen: the game's image goes above the controls.
     host_landscape_screen_size(sw, sh, w, h);
     return 1;
 }
+
+void host_pgo_name([[maybe_unused]] const std::string &data_root) {
+#ifdef HOST_PGO_RUNTIME
+    if (!__llvm_profile_set_filename)
+        return;
+    static std::string name;
+    const std::string dir = data_root + "/pgo";
+    os_mkdir(dir.c_str());
+    name = dir + "/base-%p.profraw";
+    __llvm_profile_set_filename(name.c_str());
+    fprintf(stderr, "[pgo] profile to %s\n", name.c_str());
+#endif
+}
+void host_pgo_write() {
+#ifdef HOST_PGO_RUNTIME
+    if (!__llvm_profile_write_file)
+        return;
+    const int r = __llvm_profile_write_file();
+    static int told;
+    if (told++ < 3)
+        fprintf(stderr, "[pgo] profile written (%d)\n", r);
+#endif
+}
+
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+// The game's thread on the fast cores. The game is one thread of work (its
+// translated code runs in order), so its speed is one core's: on a phone the
+// scheduler kept it on the middle cores most of the time (a Pixel Fold's
+// map: 40% on the 4.1 GHz core, the rest at 3.4). Two levers:
+//  - a performance hint session (ADPF, APerformanceHint, Android 13+): each
+//    frame the game thread's CPU time is reported against the frame's budget
+//    (the frame limit's), and the system places and clocks it to meet it.
+//    RECOMP_ADPF=0 leaves it out.
+//  - RECOMP_GAME_CORES=fast (TEST ONLY, off by default): the thread pinned to
+//    the cores of the highest capacity. Threads it starts later inherit that
+//    and crowd the same core, which is why it is not the default.
+namespace {
+// The file holds a decimal number (kHz for cpufreq); -1 when it cannot be read.
+int read_sysfs_int(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return -1;
+    int v = -1;
+    if (fscanf(f, "%d", &v) != 1)
+        v = -1;
+    fclose(f);
+    return v;
+}
+
+struct Adpf {
+    void *session = nullptr;
+    int (*report)(void *, int64_t) = nullptr;
+    int (*update)(void *, int64_t) = nullptr;
+    uint64_t cpu0 = 0;
+    int64_t target = 0;
+};
+Adpf g_adpf;
+bool g_adpf_tried = false;
+
+int64_t frame_budget_ns() {
+    int fps = mods_display_effective_fps();
+    if (fps <= 0)
+        fps = 60;
+    return 1000000000ll / fps;
+}
+
+void pin_fast_cores() {
+    const char *v = recomp_env("GAME_CORES");
+    if (!v || strcmp(v, "fast") != 0)
+        return;
+    int best = 0, cap[64] = {0}, n = 0;
+    for (int c = 0; c < 64; ++c) {
+        char path[96];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            break;
+        if (fscanf(f, "%d", &cap[c]) != 1)
+            cap[c] = 0;
+        fclose(f);
+        best = std::max(best, cap[c]);
+        n = c + 1;
+    }
+    if (best <= 0)
+        return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    std::string list;
+    for (int c = 0; c < n; ++c)
+        if (cap[c] == best) {
+            CPU_SET(c, &set);
+            list += (list.empty() ? "" : ",") + std::to_string(c);
+        }
+    const int r = sched_setaffinity(0, sizeof set, &set);
+    fprintf(stderr, "[host] game thread pinned to cpu %s (capacity %d)%s\n", list.c_str(), best,
+            r ? " - refused" : "");
+}
+
+void adpf_start() {
+    g_adpf_tried = true;
+    pin_fast_cores();
+    const char *v = recomp_env("ADPF");
+    if (v && v[0] == '0')
+        return;
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!lib)
+        return;
+    using GetManager = void *(*)();
+    using Create = void *(*)(void *, const int32_t *, size_t, int64_t);
+    auto get = reinterpret_cast<GetManager>(dlsym(lib, "APerformanceHint_getManager"));
+    auto create = reinterpret_cast<Create>(dlsym(lib, "APerformanceHint_createSession"));
+    g_adpf.report = reinterpret_cast<int (*)(void *, int64_t)>(
+        dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
+    g_adpf.update = reinterpret_cast<int (*)(void *, int64_t)>(
+        dlsym(lib, "APerformanceHint_updateTargetWorkDuration"));
+    if (!get || !create || !g_adpf.report) {
+        fprintf(stderr, "[host] no performance hint API (Android 13+)\n");
+        return;
+    }
+    void *manager = get();
+    const int32_t tid = (int32_t)syscall(SYS_gettid);
+    g_adpf.target = frame_budget_ns();
+    g_adpf.session = manager ? create(manager, &tid, 1, g_adpf.target) : nullptr;
+    g_adpf.cpu0 = os_thread_cpu_ns();
+    fprintf(stderr, "[host] performance hint session for the game thread %d: %s, target %.1f ms\n",
+            tid, g_adpf.session ? "on" : "refused", g_adpf.target / 1e6);
+}
+} // namespace
+
+// d3d9.cpp Dev_Present, on the game's thread: one frame of its work.
+extern "C" void host_game_frame_done(void) {
+    if (!g_adpf_tried)
+        adpf_start();
+    if (!g_adpf.session)
+        return;
+    const uint64_t now = os_thread_cpu_ns();
+    const int64_t work = (int64_t)(now - g_adpf.cpu0);
+    g_adpf.cpu0 = now;
+    const int64_t target = frame_budget_ns();
+    if (target != g_adpf.target && g_adpf.update) {
+        g_adpf.update(g_adpf.session, target);
+        g_adpf.target = target;
+    }
+    if (work > 0)
+        g_adpf.report(g_adpf.session, work);
+}
+
+namespace {
+struct Thermal {
+    bool tried = false;
+    void *(*acquire)(void) = nullptr;
+    int (*status)(void *) = nullptr;
+    float (*headroom)(void *, int) = nullptr;
+    void *manager = nullptr;
+    float last_headroom = -1.0f;
+    uint64_t last_call_ns = 0;
+    bool called = false;
+};
+Thermal g_thermal;
+
+int fastest_cpu() {
+    static int cpu = -2;
+    if (cpu != -2)
+        return cpu;
+    int best = -1, best_cap = -1;
+    for (int c = 0; c < 64; ++c) {
+        char path[96];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            break;
+        int cap = 0;
+        if (fscanf(f, "%d", &cap) != 1)
+            cap = 0;
+        fclose(f);
+        if (cap >= best_cap) {
+            best_cap = cap;
+            best = c;
+        }
+    }
+    cpu = best;
+    return cpu;
+}
+
+void thermal_lookup() {
+    g_thermal.tried = true;
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!lib)
+        return;
+    g_thermal.acquire = reinterpret_cast<void *(*)(void)>(dlsym(lib, "AThermal_acquireManager"));
+    g_thermal.status = reinterpret_cast<int (*)(void *)>(
+        dlsym(lib, "AThermal_getCurrentThermalStatus"));
+    g_thermal.headroom = reinterpret_cast<float (*)(void *, int)>(
+        dlsym(lib, "AThermal_getThermalHeadroom"));
+    if (g_thermal.acquire)
+        g_thermal.manager = g_thermal.acquire();
+}
+} // namespace
+
+// The game is bound by one thread, and its speed is the fastest core's frequency; a hot
+// phone caps that core, so a measurement without this line cannot be compared with another.
+extern "C" void host_perf_log_extra(void) {
+    if (!g_thermal.tried)
+        thermal_lookup();
+    const int status = (g_thermal.manager && g_thermal.status) ? g_thermal.status(g_thermal.manager) : -1;
+    // The system returns NaN when asked more often than every 10 seconds: keep the last value.
+    if (g_thermal.manager && g_thermal.headroom) {
+        const uint64_t now = os_monotonic_ns();
+        if (!g_thermal.called || now - g_thermal.last_call_ns >= 10000000000ull) {
+            g_thermal.called = true;
+            g_thermal.last_call_ns = now;
+            const float h = g_thermal.headroom(g_thermal.manager, 0);
+            g_thermal.last_headroom = std::isnan(h) ? -1.0f : h;
+        }
+    }
+    const int cpu = fastest_cpu();
+    char path[160];
+    int cap = -1, of = -1, now_mhz = -1;
+    if (cpu >= 0) {
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", cpu);
+        const int khz = read_sysfs_int(path);
+        cap = khz < 0 ? -1 : khz / 1000;
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+        const int max_khz = read_sysfs_int(path);
+        of = max_khz < 0 ? -1 : max_khz / 1000;
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
+        const int cur_khz = read_sysfs_int(path);
+        now_mhz = cur_khz < 0 ? -1 : cur_khz / 1000;
+    }
+    fprintf(stderr, "thermal: status %d headroom %.2f cpu%d cap %d of %d MHz now %d MHz\n", status,
+            g_thermal.last_headroom, cpu, cap, of, now_mhz);
+}
+#endif

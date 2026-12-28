@@ -2,7 +2,7 @@
 // GOG installers come in: the same texts as the SwiftUI launcher's
 // (apple/LauncherStrings.swift), read from apple/launcher-strings.json, which
 // the build embeds. English stands in for a text a language lacks; a key
-// with a ".linux" variant takes that one.
+// with a ".linux" variant takes that one, on Android one with ".android".
 #pragma once
 #include <cstdint>
 #include <string>

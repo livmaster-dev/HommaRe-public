@@ -15,7 +15,8 @@
 namespace launcher {
 namespace {
 
-constexpr int kPickTree = 0x5201, kPickZip = 0x5202, kPickSaves = 0x5203, kCreateExport = 0x5204;
+constexpr int kPickTree = 0x5201, kPickZip = 0x5202, kPickSaves = 0x5203, kCreateExport = 0x5204,
+              kPickFiles = 0x5205;
 
 // The activity class, resolved on the main thread: FindClass from a worker
 // thread sees only the system class loader.
@@ -25,6 +26,17 @@ std::map<int, PickDone> g_pending;
 
 JNIEnv *env() {
     return static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+}
+
+// Resolved once, from SDL's main thread (make_platform and the native
+// launcher's first pick both run there).
+void resolve_activity() {
+    if (g_activity)
+        return;
+    JNIEnv *e = env();
+    jclass local = e->FindClass("dev/recompkit/RecompActivity");
+    g_activity = static_cast<jclass>(e->NewGlobalRef(local));
+    e->DeleteLocalRef(local);
 }
 
 jstring jstr(JNIEnv *e, const std::string &s) {
@@ -153,6 +165,11 @@ class TreeSource final : public Source {
         }
         os_fd_close(fd);
         return ok;
+    }
+    // The document URI of a listed entry.
+    const std::string &document(uint32_t index) const {
+        static const std::string none;
+        return index < docs_.size() ? docs_[index] : none;
     }
 
   private:
@@ -319,14 +336,83 @@ class AndroidPlatform final : public Platform {
 } // namespace
 
 std::unique_ptr<Platform> make_platform(SDL_Window *) {
-    JNIEnv *e = env();
-    if (!g_activity) {
-        jclass local = e->FindClass("dev/recompkit/RecompActivity");
-        g_activity = static_cast<jclass>(e->NewGlobalRef(local));
-        e->DeleteLocalRef(local);
-    }
+    resolve_activity();
     const char *external = SDL_GetAndroidExternalStoragePath();
     return std::make_unique<AndroidPlatform>(external ? external : "");
+}
+
+void android_pick_documents(PickDone done) {
+    resolve_activity();
+    pick(kPickFiles, "", std::move(done));
+}
+
+void android_pick_tree(PickDone done) {
+    resolve_activity();
+    pick(kPickTree, "", [done](std::vector<Picked> picked, std::string error) {
+        for (Picked &p : picked)
+            p.tree = true;
+        done(picked, error);
+    });
+}
+
+void android_pick_zip_document(PickDone done) {
+    resolve_activity();
+    pick(kPickSaves, "", std::move(done));
+}
+
+void android_create_document(const std::string &suggested, PickDone done) {
+    resolve_activity();
+    pick(kCreateExport, suggested, std::move(done));
+}
+
+bool android_write_document(const std::string &uri, const std::string &path) {
+    resolve_activity();
+    const int out = open_fd(uri, "w");
+    const int in = os_fd_open(path.c_str(), OS_O_RDONLY);
+    const bool ok = in >= 0 && out >= 0 && copy_fd(in, out);
+    if (in >= 0)
+        os_fd_close(in);
+    if (out >= 0)
+        os_fd_close(out);
+    return ok;
+}
+
+bool android_read_document(const std::string &uri, const std::string &path) {
+    resolve_activity();
+    const int in = open_fd(uri, "r");
+    const int out = os_fd_open(path.c_str(), OS_O_WRONLY | OS_O_CREAT | OS_O_TRUNC);
+    const bool ok = in >= 0 && out >= 0 && copy_fd(in, out);
+    if (in >= 0)
+        os_fd_close(in);
+    if (out >= 0)
+        os_fd_close(out);
+    return ok;
+}
+
+int android_open_document(const std::string &uri) {
+    resolve_activity();
+    return open_fd(uri, "r");
+}
+
+void android_import_activity(bool active, int64_t done, int64_t total, const std::string &current) {
+    resolve_activity();
+    JNIEnv *e = env();
+    jmethodID m = e->GetStaticMethodID(g_activity, "launcherImportActivity", "(ZJJLjava/lang/String;)V");
+    jstring c = jstr(e, current);
+    e->CallStaticVoidMethod(g_activity, m, jboolean(active), jlong(done), jlong(total), c);
+    e->DeleteLocalRef(c);
+}
+
+bool android_list_tree(const std::string &tree, std::vector<Entry> *entries,
+                       std::vector<std::string> *documents, std::string *error) {
+    resolve_activity();
+    TreeSource source(tree);
+    if (!source.list(entries, error))
+        return false;
+    documents->clear();
+    for (const Entry &e : *entries)
+        documents->push_back(source.document(e.index));
+    return true;
 }
 
 } // namespace launcher

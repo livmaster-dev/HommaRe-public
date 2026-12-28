@@ -45,9 +45,9 @@ if(POP_HAVE_GEN)
   if(DEFINED RECOMP_STORE_HOOKS)
     target_compile_definitions(recomp_gen PRIVATE RECOMP_STORE_HOOKS=${RECOMP_STORE_HOOKS})
   endif()
-  # [translate] fixed_guest_base: guest memory from a constant (macOS only;
+  # [translate] fixed_guest_base: guest memory from a constant (macOS and Android;
   # the runtime maps it there, runtime/memory.cpp).
-  if(RECOMP_FIXED_GUEST_BASE AND APPLE AND NOT IOS)
+  if(RECOMP_FIXED_GUEST_BASE AND (ANDROID OR (APPLE AND NOT IOS)))
     target_compile_definitions(recomp_gen PRIVATE RECOMP_GUEST_FIXED_BASE=1)
   endif()
   # [translate] lean_calls: CALL_FN without the profiler/frame-watch checks.
@@ -103,7 +103,7 @@ if(POP_HAVE_GEN)
     if(DEFINED RECOMP_WRITE_TRACK_STORES)
       target_compile_definitions(${aux_target} PRIVATE RECOMP_WRITE_TRACK_STORES=${RECOMP_WRITE_TRACK_STORES})
     endif()
-    if(RECOMP_FIXED_GUEST_BASE AND APPLE AND NOT IOS)
+    if(RECOMP_FIXED_GUEST_BASE AND (ANDROID OR (APPLE AND NOT IOS)))
       target_compile_definitions(${aux_target} PRIVATE RECOMP_GUEST_FIXED_BASE=1)
     endif()
     if(RECOMP_LEAN_CALLS)

@@ -1,5 +1,5 @@
 {
- "_comment": "The launcher's own words (L10n in LauncherStrings.swift): key = L10n member ('.ios'/'.mac'/'.iosInstaller' = #if os() variants; '.linux' = the native launcher on Linux, host/launcher/linux/), one text per language, {name} = the member's arguments listed in 'args'. kit/tools/launcher_strings.py checks it and writes LauncherCatalog.swift from it.",
+ "_comment": "The launcher's own words (L10n in LauncherStrings.swift): key = L10n member ('.ios'/'.mac'/'.iosInstaller' = #if os() variants; '.linux' = the native launcher on Linux, host/launcher/linux/; '.android' = the same launcher on Android), one text per language, {name} = the member's arguments listed in 'args'. kit/tools/launcher_strings.py checks it and writes LauncherCatalog.swift from it.",
  "languages": [
   {
    "code": "en",
@@ -316,6 +316,30 @@
    "hu": "Kész",
    "pl": "Gotowe",
    "zh-Hans": "完成"
+  },
+  "settingsGraphics": {
+   "en": "Graphics",
+   "ru": "Графика",
+   "cs": "Grafika",
+   "de": "Grafik",
+   "es": "Gráficos",
+   "fr": "Graphismes",
+   "it": "Grafica",
+   "hu": "Grafika",
+   "pl": "Grafika",
+   "zh-Hans": "图形"
+  },
+  "settingsGame": {
+   "en": "Game",
+   "ru": "Игра",
+   "cs": "Hra",
+   "de": "Spiel",
+   "es": "Juego",
+   "fr": "Jeu",
+   "it": "Gioco",
+   "hu": "Játék",
+   "pl": "Gra",
+   "zh-Hans": "游戏"
   },
   "languageLabel": {
    "en": "Language",
@@ -688,6 +712,18 @@
    "hu": "A következő indítástól",
    "pl": "Od następnego uruchomienia",
    "zh-Hans": "下次启动时生效"
+  },
+  "nextGameStart": {
+   "en": "Takes effect the next time a game starts",
+   "ru": "Применится при следующем запуске игры",
+   "cs": "Projeví se při příštím spuštění hry",
+   "de": "Gilt ab dem nächsten Spielstart",
+   "es": "Se aplica la próxima vez que inicies un juego",
+   "fr": "Prend effet au prochain lancement d’un jeu",
+   "it": "Ha effetto dal prossimo avvio di un gioco",
+   "hu": "A játék következő indításakor lép életbe",
+   "pl": "Zadziała przy następnym uruchomieniu gry",
+   "zh-Hans": "下次启动游戏时生效"
   },
   "gpuSkin": {
    "en": "Model animation",
@@ -1465,6 +1501,19 @@
    "pl": "Pliki niezgodne z manifestem instalatora: {count} ({list}). Instalator może być uszkodzony — pobierz go ponownie.",
    "zh-Hans": "有 {count} 个文件与安装程序清单不符（{list}）。安装程序可能已损坏：请重新下载。"
   },
+  "launching": {
+   "args": ["name"],
+   "en": "Starting {name}…",
+   "ru": "Запускаем «{name}»…",
+   "cs": "Spouští se {name}…",
+   "de": "{name} wird gestartet…",
+   "es": "Iniciando {name}…",
+   "fr": "Lancement de {name}…",
+   "it": "Avvio di {name}…",
+   "hu": "{name} indítása…",
+   "pl": "Uruchamianie: {name}…",
+   "zh-Hans": "正在启动“{name}”…"
+  },
   "installing": {
    "args": [
     "name"
@@ -1645,6 +1694,54 @@
    "pl": "Wydajność",
    "zh-Hans": "性能优先"
   },
+  "shadows": {
+   "en": "Shadows",
+   "ru": "Тени",
+   "cs": "Stíny",
+   "de": "Schatten",
+   "es": "Sombras",
+   "fr": "Ombres",
+   "it": "Ombre",
+   "hu": "Árnyékok",
+   "pl": "Cienie",
+   "zh-Hans": "阴影"
+  },
+  "shadowsOriginal": {
+   "en": "Original",
+   "ru": "Как в оригинале",
+   "cs": "Původní",
+   "de": "Original",
+   "es": "Originales",
+   "fr": "D’origine",
+   "it": "Originali",
+   "hu": "Eredeti",
+   "pl": "Oryginalne",
+   "zh-Hans": "原版"
+  },
+  "shadowsSoft": {
+   "en": "Soft",
+   "ru": "Мягкие",
+   "cs": "Měkké",
+   "de": "Weich",
+   "es": "Suaves",
+   "fr": "Douces",
+   "it": "Morbide",
+   "hu": "Lágy",
+   "pl": "Miękkie",
+   "zh-Hans": "柔和"
+  },
+  "shadowsDetailed": {
+   "en": "Soft, detailed",
+   "ru": "Мягкие и чёткие",
+   "cs": "Měkké a detailní",
+   "de": "Weich, detailliert",
+   "es": "Suaves y detalladas",
+   "fr": "Douces et détaillées",
+   "it": "Morbide e dettagliate",
+   "hu": "Lágy, részletes",
+   "pl": "Miękkie i szczegółowe",
+   "zh-Hans": "柔和且精细"
+  },
   "installerOnPhone": {
    "en": "The GOG installer can only be unpacked on a Mac for now. Install the game there (or on Windows) and add the installed game's folder here.",
    "ru": "Распаковать GOG-инсталлятор пока можно только на Mac. Установите игру там (или в Windows) и добавьте сюда папку установленной игры.",
@@ -1684,6 +1781,18 @@
    "hu": "Telepítsd a GOG.com-ról: jelentkezz be, és az alkalmazás letölti a megvásárolt játékaidat. Már megvannak a fájlok? Másold a GOG offline telepítőt (setup_….exe a hozzá tartozó …-1.bin fájllal) erre az eszközre a Fájlok appal vagy a Finderrel, majd válaszd ki itt mindkét fájlt vagy a mappájukat. A telepített játék mappája is megfelel.",
    "pl": "Zainstaluj ją z GOG.com: zaloguj się, a aplikacja pobierze posiadane gry. Masz już pliki? Skopiuj instalator offline GOG (setup_….exe z jego …-1.bin) na to urządzenie przez aplikację Pliki lub Findera, a potem wybierz tutaj oba pliki albo ich folder. Folder z zainstalowaną grą też się nada.",
    "zh-Hans": "从 GOG.com 安装：登录后，应用会下载你拥有的游戏。已经有文件了？用“文件”App 或访达将你的 GOG 离线安装程序（setup_….exe 及其 …-1.bin）拷贝到本设备，然后在这里选择这两个文件或它们所在的文件夹。已安装游戏的文件夹也可以。"
+  },
+  "notFoundDetail.iosInstaller.android": {
+   "en": "Sign in to GOG.com and the app downloads the games you own. Have the files already? Choose the GOG installer (setup_….exe with its …-1.bin) or a folder with the installed game.",
+   "ru": "Войдите в GOG.com, и приложение скачает купленные игры. Файлы уже есть? Выберите инсталлятор GOG (setup_….exe и его …-1.bin) или папку установленной игры.",
+   "cs": "Přihlaste se na GOG.com a aplikace stáhne hry, které vlastníte. Soubory už máte? Vyberte instalátor GOG (setup_….exe s jeho …-1.bin) nebo složku s nainstalovanou hrou.",
+   "de": "Melde dich bei GOG.com an, und die App lädt die Spiele herunter, die du besitzt. Hast du die Dateien schon? Wähle den GOG-Installer (setup_….exe mit der zugehörigen …-1.bin) oder einen Ordner mit dem installierten Spiel.",
+   "es": "Inicia sesión en GOG.com y la aplicación descargará tus juegos. ¿Ya tienes los archivos? Elige el instalador de GOG (setup_….exe con su …-1.bin) o una carpeta con el juego instalado.",
+   "fr": "Connectez-vous à GOG.com et l’application télécharge vos jeux. Vous avez déjà les fichiers ? Choisissez l’installeur GOG (setup_….exe avec son …-1.bin) ou un dossier contenant le jeu installé.",
+   "it": "Accedi a GOG.com e l’app scarica i giochi che possiedi. Hai già i file? Scegli l’installer GOG (setup_….exe con il relativo …-1.bin) o una cartella con il gioco installato.",
+   "hu": "Jelentkezz be a GOG.com-ra, és az alkalmazás letölti a meglévő játékaidat. Már megvannak a fájlok? Válaszd ki a GOG telepítőt (setup_….exe a hozzá tartozó …-1.bin fájllal) vagy a telepített játék mappáját.",
+   "pl": "Zaloguj się do GOG.com, a aplikacja pobierze twoje gry. Masz już pliki? Wybierz instalator GOG (setup_….exe z jego …-1.bin) albo folder z zainstalowaną grą.",
+   "zh-Hans": "登录 GOG.com，应用会下载你拥有的游戏。已经有文件了？请选择 GOG 安装程序（setup_….exe 及其 …-1.bin）或已安装游戏的文件夹。"
   },
   "phasePatching": {
    "en": "Applying the update",
@@ -2164,6 +2273,151 @@
    "hu": "Telepítsd a játékot a GOG offline telepítőjéből (setup_….exe a hozzá tartozó .bin fájllal), vagy add meg az indítónak a mappát, ahová a GOG-verzió telepítve van.",
    "pl": "Zainstaluj grę z instalatora offline GOG (setup_….exe z jego plikiem .bin) albo wskaż launcherowi folder, w którym zainstalowana jest wersja z GOG.",
    "zh-Hans": "用你的 GOG 离线安装程序（setup_….exe 及其 .bin）安装游戏，或为启动器指定 GOG 版本的安装文件夹。"
+  },
+  "logsLabel": {
+   "en": "Logs",
+   "ru": "Журналы",
+   "cs": "Protokoly",
+   "de": "Protokolle",
+   "es": "Registros",
+   "fr": "Journaux",
+   "it": "Log",
+   "hu": "Naplók",
+   "pl": "Dzienniki",
+   "zh-Hans": "日志"
+  },
+  "logsHint": {
+   "en": "For a bug report: the last runs and how they ended.",
+   "ru": "Для отчёта об ошибке: последние запуски и как они закончились.",
+   "cs": "Pro hlášení chyby: poslední spuštění a jak skončila.",
+   "de": "Für einen Fehlerbericht: die letzten Starts und wie sie endeten.",
+   "es": "Para informar de un error: las últimas ejecuciones y cómo terminaron.",
+   "fr": "Pour signaler un bug : les derniers lancements et leur fin.",
+   "it": "Per segnalare un errore: gli ultimi avvii e come sono finiti.",
+   "hu": "Hibajelentéshez: az utolsó indítások és hogyan értek véget.",
+   "pl": "Do zgłoszenia błędu: ostatnie uruchomienia i jak się zakończyły.",
+   "zh-Hans": "用于报告问题：最近几次运行及其结束方式。"
+  },
+  "sendLogs": {
+   "en": "Send…",
+   "ru": "Отправить…",
+   "cs": "Odeslat…",
+   "de": "Senden…",
+   "es": "Enviar…",
+   "fr": "Envoyer…",
+   "it": "Invia…",
+   "hu": "Küldés…",
+   "pl": "Wyślij…",
+   "zh-Hans": "发送…"
+  },
+  "exportSaves": {
+   "en": "Export…",
+   "ru": "Экспорт…",
+   "cs": "Exportovat…",
+   "de": "Exportieren…",
+   "es": "Exportar…",
+   "fr": "Exporter…",
+   "it": "Esporta…",
+   "hu": "Exportálás…",
+   "pl": "Eksportuj…",
+   "zh-Hans": "导出…"
+  },
+  "importSaves": {
+   "en": "Import…",
+   "ru": "Импорт…",
+   "cs": "Importovat…",
+   "de": "Importieren…",
+   "es": "Importar…",
+   "fr": "Importer…",
+   "it": "Importa…",
+   "hu": "Importálás…",
+   "pl": "Importuj…",
+   "zh-Hans": "导入…"
+  },
+  "savesExported": {
+   "args": [
+    "count"
+   ],
+   "en": "Saves exported: {count} files.",
+   "ru": "Сохранения экспортированы: файлов — {count}.",
+   "cs": "Uložené hry exportovány: {count} souborů.",
+   "de": "Spielstände exportiert: {count} Dateien.",
+   "es": "Partidas exportadas: {count} archivos.",
+   "fr": "Sauvegardes exportées : {count} fichiers.",
+   "it": "Salvataggi esportati: {count} file.",
+   "hu": "Mentések exportálva: {count} fájl.",
+   "pl": "Zapisy wyeksportowane: plików: {count}.",
+   "zh-Hans": "存档已导出：{count} 个文件。"
+  },
+  "savesImported": {
+   "args": [
+    "count"
+   ],
+   "en": "Saves imported: {count} files.",
+   "ru": "Сохранения импортированы: файлов — {count}.",
+   "cs": "Uložené hry importovány: {count} souborů.",
+   "de": "Spielstände importiert: {count} Dateien.",
+   "es": "Partidas importadas: {count} archivos.",
+   "fr": "Sauvegardes importées : {count} fichiers.",
+   "it": "Salvataggi importati: {count} file.",
+   "hu": "Mentések importálva: {count} fájl.",
+   "pl": "Zapisy zaimportowane: plików: {count}.",
+   "zh-Hans": "存档已导入：{count} 个文件。"
+  },
+  "savesImportedKept": {
+   "args": [
+    "count",
+    "folder"
+   ],
+   "en": "Saves imported: {count} files. The ones they replaced are kept in {folder}.",
+   "ru": "Сохранения импортированы: файлов — {count}. Заменённые сохранены в {folder}.",
+   "cs": "Uložené hry importovány: {count} souborů. Nahrazené jsou uloženy v {folder}.",
+   "de": "Spielstände importiert: {count} Dateien. Die ersetzten liegen in {folder}.",
+   "es": "Partidas importadas: {count} archivos. Las sustituidas se guardan en {folder}.",
+   "fr": "Sauvegardes importées : {count} fichiers. Celles remplacées sont gardées dans {folder}.",
+   "it": "Salvataggi importati: {count} file. Quelli sostituiti sono conservati in {folder}.",
+   "hu": "Mentések importálva: {count} fájl. A lecseréltek itt vannak: {folder}.",
+   "pl": "Zapisy zaimportowane: plików: {count}. Zastąpione są w {folder}.",
+   "zh-Hans": "存档已导入：{count} 个文件。被替换的文件保存在 {folder}。"
+  },
+  "savesFailed": {
+   "args": [
+    "why"
+   ],
+   "en": "The saves could not be moved: {why}.",
+   "ru": "Не удалось перенести сохранения: {why}.",
+   "cs": "Uložené hry se nepodařilo přenést: {why}.",
+   "de": "Die Spielstände ließen sich nicht übertragen: {why}.",
+   "es": "No se pudieron mover las partidas: {why}.",
+   "fr": "Les sauvegardes n'ont pas pu être transférées : {why}.",
+   "it": "Impossibile trasferire i salvataggi: {why}.",
+   "hu": "A mentéseket nem sikerült áthelyezni: {why}.",
+   "pl": "Nie udało się przenieść zapisów: {why}.",
+   "zh-Hans": "无法转移存档：{why}。"
+  },
+  "noSaves": {
+   "en": "there are no saves yet",
+   "ru": "сохранений пока нет",
+   "cs": "zatím nejsou žádné uložené hry",
+   "de": "es gibt noch keine Spielstände",
+   "es": "todavía no hay partidas guardadas",
+   "fr": "il n'y a pas encore de sauvegarde",
+   "it": "non ci sono ancora salvataggi",
+   "hu": "még nincs mentés",
+   "pl": "nie ma jeszcze zapisów",
+   "zh-Hans": "还没有存档"
+  },
+  "notSavesZip": {
+   "en": "the file holds no HommaRe saves",
+   "ru": "в файле нет сохранений HommaRe",
+   "cs": "soubor neobsahuje uložené hry HommaRe",
+   "de": "die Datei enthält keine HommaRe-Spielstände",
+   "es": "el archivo no contiene partidas de HommaRe",
+   "fr": "le fichier ne contient aucune sauvegarde HommaRe",
+   "it": "il file non contiene salvataggi di HommaRe",
+   "hu": "a fájl nem tartalmaz HommaRe-mentést",
+   "pl": "plik nie zawiera zapisów HommaRe",
+   "zh-Hans": "该文件不包含 HommaRe 存档"
   }
  }
 }

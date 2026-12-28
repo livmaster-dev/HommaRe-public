@@ -183,7 +183,15 @@ bool host_window_rect(uint32_t hwnd, int32_t *x, int32_t *y, int32_t *w, int32_t
         *h = win->h;
     return true;
 }
+// RECOMP_TRACE_D3D9_SETUP=1: what a game sizing its device by its window
+// sees of it (with the D3D9 side, dx/d3d9.cpp).
+static bool trace_setup() {
+    static const bool on = recomp_env("TRACE_D3D9_SETUP") != nullptr;
+    return on;
+}
 void host_set_client_size(uint32_t hwnd, int32_t w, int32_t h) {
+    if (trace_setup())
+        fprintf(stderr, "[setup] host_set_client_size(%08x, %dx%d)\n", hwnd, w, h);
     if (Window *win = find_window(hwnd)) {
         win->w = w;
         win->h = h;
@@ -585,6 +593,15 @@ void u_GetClientRect(X86 *c) {
     wr32(r + 4, 0);
     wr32(r + 8, (uint32_t)(w ? w->w : 640));
     wr32(r + 12, (uint32_t)(w ? w->h : 480));
+    if (trace_setup()) {
+        static uint32_t last_hwnd = 0;
+        static int32_t last_w = -1, last_h = -1;
+        const int32_t cw = w ? w->w : 640, ch = w ? w->h : 480;
+        if (arg(c, 0) != last_hwnd || cw != last_w || ch != last_h)
+            fprintf(stderr, "[setup] GetClientRect(%08x) = %dx%d%s\n", arg(c, 0), cw, ch,
+                    w ? "" : " (no such window)");
+        last_hwnd = arg(c, 0), last_w = cw, last_h = ch;
+    }
     set_eax(c, 1);
 }
 

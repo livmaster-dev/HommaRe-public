@@ -14,6 +14,8 @@
  * battle's frame with a second world view marks the first; the rest draws at
  * the full size. */
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "native_seam.h"
 #include "x86.h"
@@ -40,6 +42,15 @@ void HOMM5_FN_GAME_VIEW_DRAW(X86 *c);
 void homm5_game_view_draw(X86 *c) {
     const uint32_t ret = rd32(c->r[R_ESP]);
     HOMM5_FN_GAME_VIEW_DRAW(c);
-    if (ret == HOMM5_RET_VIEW_MAIN || ret == HOMM5_RET_VIEW_SECOND || ret == HOMM5_RET_VIEW_ALT)
+    const int world = ret == HOMM5_RET_VIEW_MAIN || ret == HOMM5_RET_VIEW_SECOND || ret == HOMM5_RET_VIEW_ALT;
+    if (world)
         host_render_scene_end();
+    /* RECOMP_FPS_LOG: the views that are not the world's, the first few. */
+    static int log = -1, told;
+    if (log < 0)
+        log = getenv("RECOMP_FPS_LOG") != NULL;
+    if (log && !world && told < 8) {
+        ++told;
+        fprintf(stderr, "[split] a game view drawn from %08x is not the world's\n", ret);
+    }
 }

@@ -23,6 +23,7 @@
 #include "../../../dx/d3d9_shader.h"
 #include "../../../dx/d3d9_volume.h"
 #include "../../../dx/host_d9.h"
+#include "../../../platform/ab_phase.h"
 #include "../../../platform/os.h"
 #include "../../../runtime/guest.h"
 #include "../../../runtime/display_seam.h"
@@ -31,6 +32,8 @@
 #include "metal_device.h"
 #include "shader_warm_queue.h"
 #include "pipeline_warm_spec.h"
+#include "scaler_build_slot.h"
+#include "gpuarchiver_cleanup.h"
 #include "../../present.h"
 #include "../../gpu_time.h"
 #include "../d3d9_backend.h"
@@ -40,7 +43,9 @@
 #include <future>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -502,6 +507,31 @@ MTLRenderPipelineDescriptor *warm_descriptor(const PipeSpec &p, id<MTLFunction> 
     return pd;
 }
 
+// The folders Metal makes its archive work folders in (gpuarchiver_cleanup.h): in the user's cache
+// folder, under the bundle id when there is one. confstr gives no path on iOS, so the Caches
+// folder is looked at too. *own: the folders are this application's alone (a bundle id).
+std::vector<std::string> gpuarchiver_folders(bool *own) {
+    std::vector<std::string> bases, out;
+    char buf[PATH_MAX];
+    if (size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, buf, sizeof buf); n > 1 && n <= sizeof buf)
+        bases.emplace_back(buf);
+    @autoreleasepool {
+        NSArray<NSString *> *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+        if (c.count)
+            bases.emplace_back(c[0].UTF8String);
+        NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+        *own = bid.length != 0;
+        for (std::string b : bases) {
+            while (b.size() > 1 && b.back() == '/')
+                b.pop_back();
+            std::string f = *own ? b + "/" + bid.UTF8String + "/com.apple.gpuarchiver" : b + "/com.apple.gpuarchiver";
+            if (std::find(out.begin(), out.end(), f) == out.end())
+                out.push_back(f);
+        }
+    }
+    return out;
+}
+
 class ShaderWarm {
   public:
     ShaderWarm(id<MTLDevice> dev, std::string dir, std::string seed, std::string identity)
@@ -741,6 +771,12 @@ class ShaderWarm {
     void run_pipelines(MTLCompileOptions *opts) {
         const uint64_t t0 = os_monotonic_ns();
         uint32_t made = 0, skipped = 0, taken_over = 0, mismatched = 0;
+        // Metal's work folders before this warm-up adds to the archive and writes it.
+        bool own = false;
+        std::vector<std::pair<std::string, std::set<std::string>>> before;
+        if (archive_)
+            for (const std::string &f : gpuarchiver_folders(&own))
+                before.emplace_back(f, gpuarchiver_cleanup::snapshot(f));
         for (const std::string &spec : pipe_order_) {
             if (stop_.load())
                 break;
@@ -775,6 +811,8 @@ class ShaderWarm {
                     if (pso)
                         archive_add(pd);
                 }
+                if (pso && archive_loaded_)
+                    archived_.push_back(pd);
                 if (!pso) {
                     ++skipped;
                     continue;
@@ -795,9 +833,23 @@ class ShaderWarm {
                 "binary archive %u hits, %u added)\n",
                 made, (os_monotonic_ns() - t0) / 1e6, skipped, mismatched, taken_over, pipe_order_.size(),
                 stop_.load() ? ", stopped early" : "", archive_hits_, archive_added_);
-        archive_save();
+        // A renewed archive holds this warm-up's pipelines only: not written when it would lose more
+        // (those the draw path took first, or not reached) than it gains.
+        if (!archive_loaded_ || (!stop_.load() && archive_added_ > taken_over))
+            archive_save();
+        archived_.clear();
+        // The archive is written: the work folders Metal made for it meanwhile are left over (it
+        // never removes them; each write used to leave one more).
+        uint32_t folders = 0;
+        if (archive_added_)
+            for (const auto &[f, had] : before)
+                folders += gpuarchiver_cleanup::remove_where(
+                    f, [&had](const gpuarchiver_cleanup::Entry &e) { return !had.count(e.name); });
+        if (folders)
+            fprintf(stderr, "d3d9 metal: pipeline archive: removed %u Metal work folders of this write\n", folders);
     }
     void run() {
+        sweep_gpuarchiver();
         const uint64_t t0 = os_monotonic_ns();
         uint32_t compiled = 0, skipped = 0, taken_over = 0;
         MTLCompileOptions *opts = options();
@@ -857,6 +909,7 @@ class ShaderWarm {
             if (access(archive_path_.c_str(), R_OK) == 0) {
                 d.url = url;
                 archive_ = [dev_ newBinaryArchiveWithDescriptor:d error:&error];
+                archive_loaded_ = archive_ != nil;
                 if (!archive_) {
                     fprintf(stderr, "d3d9 metal: pipeline archive not usable (%s); starting it again\n",
                             error.localizedDescription.UTF8String);
@@ -895,9 +948,45 @@ class ShaderWarm {
                 ++archive_added_;
         }
     }
+    // At start, before this run writes the archive: Metal's work folders left by earlier runs.
+    // Only this application's own (under its bundle id), and only ones untouched for 10 minutes
+    // (another copy of the game may be writing an archive right now).
+    void sweep_gpuarchiver() {
+        if (!archive_)
+            return;
+        bool own = false;
+        const std::vector<std::string> folders = gpuarchiver_folders(&own);
+        if (!own)
+            return;
+        const time_t old = time(nullptr) - 600;
+        uint32_t n = 0;
+        for (const std::string &f : folders)
+            n += gpuarchiver_cleanup::remove_where(f, [old](const gpuarchiver_cleanup::Entry &e) { return e.mtime < old; });
+        if (n)
+            fprintf(stderr, "d3d9 metal: pipeline archive: removed %u work folders Metal left behind\n", n);
+    }
+    // An archive read from a file cannot be written again once pipelines are added to it (macOS 27:
+    // "expecting 'fragment' stage in pipeline no. ..."), so the first run's file stayed as it was and
+    // the later pipelines were compiled at every start (issue #72). A new one takes them all, those
+    // the old one had too: Metal still has them compiled, so it is a matter of milliseconds.
+    void archive_renew() {
+        if (@available(macOS 11.0, iOS 14.0, *)) {
+            NSError *error = nil;
+            id<MTLBinaryArchive> fresh = [dev_ newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new]
+                                                                        error:&error];
+            for (MTLRenderPipelineDescriptor *pd : archived_)
+                @autoreleasepool {
+                    if (!fresh || ![fresh addRenderPipelineFunctionsWithDescriptor:pd error:&error])
+                        return;   // the old file stays
+                }
+            archive_ = fresh;
+        }
+    }
     void archive_save() {
         if (!archive_ || !archive_added_)
             return;
+        if (archive_loaded_)
+            archive_renew();
         if (@available(macOS 11.0, iOS 14.0, *)) {
             const std::string tmp = archive_path_ + ".tmp";
             NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp.c_str()]];
@@ -915,6 +1004,8 @@ class ShaderWarm {
     id<MTLBinaryArchive> archive_ = nil;
     std::string archive_path_;
     uint32_t archive_hits_ = 0, archive_added_ = 0;
+    bool archive_loaded_ = false;                             // read from the file, not begun empty
+    std::vector<MTLRenderPipelineDescriptor *> archived_;     // then: every pipeline of this warm-up
     std::vector<std::pair<std::string, std::string>> order_;   // key, directory (worker only)
     ShaderWarmQueue<id<MTLLibrary>> queue_;
     std::set<std::string> profile_keys_;   // keys listed in the profile's order.txt (writable copies)
@@ -934,6 +1025,39 @@ class ShaderWarm {
     uint32_t pipe_hits_ = 0;
     std::thread worker_;
 };
+
+#if RECOMP_HAVE_METALFX
+// A MetalFX spatial scaler is made off the render path (scaler_build_slot.h): creating one takes
+// about 70 ms, and the render thread keeps presenting with what it has meanwhile. One build per
+// slot runs at a time; when it ends, the latest configuration wanted since is built next.
+using FxSlot = ScalerBuildSlot<id<MTLFXSpatialScaler>>;
+void fx_build_async(id<MTLDevice> dev, std::shared_ptr<FxSlot> slot, ScalerKey first, const char *what) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ScalerKey k = first;
+        for (;;) {
+            const uint64_t t0 = os_monotonic_ns();
+            id<MTLFXSpatialScaler> fx = nil;
+            @autoreleasepool {
+                MTLFXSpatialScalerDescriptor *sd = [MTLFXSpatialScalerDescriptor new];
+                sd.inputWidth = k.in_w;
+                sd.inputHeight = k.in_h;
+                sd.outputWidth = k.out_w;
+                sd.outputHeight = k.out_h;
+                sd.colorTextureFormat = (MTLPixelFormat)k.format;
+                sd.outputTextureFormat = (MTLPixelFormat)k.format;
+                sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+                fx = [sd newSpatialScalerWithDevice:dev];
+            }
+            fprintf(stderr, "d3d9 metal: MetalFX %s scaler %ux%u -> %ux%u %s in the background in %.1f ms\n", what,
+                    k.in_w, k.in_h, k.out_w, k.out_h, fx ? "made" : "failed", (os_monotonic_ns() - t0) / 1e6);
+            const std::optional<ScalerKey> next = slot->complete(k, fx);
+            if (!next)
+                break;
+            k = *next;
+        }
+    });
+}
+#endif
 
 // Test157b: the number of cached fitted depth buffers, for host_tests (SIZE_MAX until a renderer exists).
 std::atomic<size_t> g_fitted_depth_entries{SIZE_MAX};
@@ -1042,6 +1166,45 @@ class Renderer final : public D9Backend {
     }
 
     // ---- textures ------------------------------------------------------
+    // The share of its own size a render target is drawn at, at the scale of now.
+    float target_scale(const HostD9TextureDesc &d, bool depth) {
+        if (d.kind != HOST_D9_TEX_2D)
+            return 1.0f;
+        const float s = screen_scale(d);
+        // The game's shadow map (and the copy of it that keeps what stands still) at twice the
+        // size at least: the only square colour targets this large. Its depth buffer follows by
+        // itself (begin_pass, depth_for_size).
+        if (!depth && d.width == d.height && d.width >= 1024 && !(d.width & (d.width - 1)) && d.levels == 1 &&
+            (d.width != base_cols_ || d.height != base_rows_) && d.width * 2 <= 16384 && shadow_quality() > 1)
+            return std::max(s, 2.0f);
+        return s;
+    }
+    // The same without the shadows' own.
+    float screen_scale(const HostD9TextureDesc &d) {
+        if (scale_ == 1.0f)
+            return 1.0f;
+        const uint32_t width = d.width ? d.width : 1, height = d.height ? d.height : 1;
+        float s = scale_;
+        // Under 1 (a touch device's render quality, upscaled by MetalFX) only
+        // the targets the screen's size - the back buffer, its depth, the
+        // game's copies of the screen - draw smaller; a shadow map, a glow
+        // or a reflection keeps the size the game's own settings gave it.
+        if (s < 1.0f && (d.width < base_cols_ || d.height < base_rows_))
+            s = 1.0f;
+        // A target taller than the back buffer the scale was chosen for is not
+        // supersampled past the drawable's height. Heroes V makes a 640x480
+        // device first and its real one (3440x1440, say) a few frames later;
+        // until follow_drawable catches up, 3x of that was 10320x4320 and a
+        // gigabyte of targets nobody saw.
+        int dw = 0, dh = 0;
+        if (base_rows_ && d.height > base_rows_ && host_present_drawable(&dw, &dh) && dh > 0)
+            s = std::min(s, std::max(1.0f, std::floor(8.0f * dh / d.height) / 8.0f));
+        const uint32_t limit = 16384;
+        while (s > 1.0f && (width * s > limit || height * s > limit))
+            s -= 0.25f;
+        return scale_ < 1.0f ? s : std::max(1.0f, s);
+    }
+
     void define(const HostD9TextureDesc &d) override {
         end_pass();
         split_forget(d.id);
@@ -1101,28 +1264,12 @@ class Renderer final : public D9Backend {
                 scale_ = want;
             fprintf(stderr, "d3d9: render targets at %.2fx the game's size\n", scale_);
         }
-        if (target && d.kind == HOST_D9_TEX_2D && scale_ != 1.0f) {
-            float s = scale_;
-            // Under 1 (a touch device's render quality, upscaled by MetalFX) only
-            // the targets the screen's size - the back buffer, its depth, the
-            // game's copies of the screen - draw smaller; a shadow map, a glow
-            // or a reflection keeps the size the game's own settings gave it.
-            if (s < 1.0f && (d.width < base_cols_ || d.height < base_rows_))
-                s = 1.0f;
-            // A target taller than the back buffer the scale was chosen for is not
-            // supersampled past the drawable's height. Heroes V makes a 640x480
-            // device first and its real one (3440x1440, say) a few frames later;
-            // until follow_drawable catches up, 3x of that was 10320x4320 and a
-            // gigabyte of targets nobody saw.
-            int dw = 0, dh = 0;
-            if (base_rows_ && d.height > base_rows_ && host_present_drawable(&dw, &dh) && dh > 0)
-                s = std::min(s, std::max(1.0f, std::floor(8.0f * dh / d.height) / 8.0f));
-            NSUInteger limit = 16384;
-            while (s > 1.0f && (td.width * s > limit || td.height * s > limit))
-                s -= 0.25f;
-            t.scale = scale_ < 1.0f ? s : std::max(1.0f, s);
-            td.width = (NSUInteger)std::lround(td.width * t.scale);
-            td.height = (NSUInteger)std::lround(td.height * t.scale);
+        if (target) {
+            t.scale = target_scale(d, depth);
+            if (t.scale != 1.0f) {
+                td.width = (NSUInteger)std::lround(td.width * t.scale);
+                td.height = (NSUInteger)std::lround(td.height * t.scale);
+            }
         }
         uint32_t max_levels = 1;
         for (uint32_t s = (uint32_t)std::max({td.width, td.height, td.depth}); s > 1; s >>= 1)
@@ -1591,7 +1738,16 @@ class Renderer final : public D9Backend {
                 if (bound[s] && bound[s]->desc.kind == HOST_D9_TEX_CUBE)
                     variant.cube_mask |= (uint16_t)(1u << s);
             variant.projected_mask = (uint16_t)d.projected_mask;
+            // The softer shadows, in the shaders that compare with a map drawn this frame.
+            if (bound[1] && (bound[1]->desc.usage & HOST_D9_USAGE_RENDERTARGET) && shadow_quality() &&
+                d9msl::soft_shadow_of(pp, nullptr))
+                variant.soft_shadow = shadow_quality() > 2 ? 2 : 1;
         }
+        const uint32_t *rs = d.render_state;
+        // No alpha test: off, D3DCMP_ALWAYS, or an alpha of at least none. Its shader then has no
+        // discard, and the GPU drops what a nearer surface covers before it is shaded.
+        variant.no_alpha_test =
+            (!rs[15] || rs[25] == 8 || (rs[25] == 7 && !(rs[24] & 0xff))) && !recomp_ab::old(recomp_ab::OPAQUE);
         d9msl::VFetchLayout vfl;
         const d9msl::VFetchLayout *vf = d.vfetch ? vfetch_layout(d, vp, &vfl) : nullptr;
         if (d.vfetch && !vf && vfetch_unfit_++ == 0)
@@ -1605,7 +1761,6 @@ class Renderer final : public D9Backend {
             skip("untranslated shader");
             return;
         }
-        const uint32_t *rs = d.render_state;
         // Test86 HDR: after the core mod's pre-HUD scene marker (private render state 250 = 1; the mod has
         // set the backbuffer's alpha to 1 over the scene), every draw into the backbuffer - the HUD, the
         // mirror, menus - also clears alpha where it covers the scene (alpha blend ZERO, INVSRCALPHA) with its
@@ -3019,45 +3174,59 @@ class Renderer final : public D9Backend {
             k = 3.0 * w / gw;
         const uint32_t ow = (uint32_t)std::lround(gw * k), oh = (uint32_t)std::lround(gh * k);
         const uint32_t iw = (uint32_t)src.width, ih = (uint32_t)src.height;
-        if (!fx_ || fx_in_w_ != iw || fx_in_h_ != ih || fx_out_w_ != ow || fx_out_h_ != oh ||
-            fx_format_ != src.pixelFormat) {
-            fx_ = nil;
-            fx_out_ = nil;
-            if (fx_imported_) {
-                device_->destroy(fx_imported_);
-                fx_imported_ = {};
+        const ScalerKey want{iw, ih, ow, oh, (uint32_t)src.pixelFormat};
+        const ScalerKey have{fx_in_w_, fx_in_h_, fx_out_w_, fx_out_h_, (uint32_t)fx_format_};
+        if (!fx_ || have != want) {
+            // A new configuration is made in the background (fx_build_async), between frames.
+            // Until it is ready the current scaler goes on when it still takes this input (its
+            // output, at the size it was made for, is fitted to the window by the presenter as
+            // any frame is); otherwise the frame takes the plain path, stretched.
+            const FxSlot::Request r = fx_slot_->request(want);
+            if (r.start)
+                fx_build_async(mtl_, fx_slot_, want, "present");
+            if (r.ready) {
+                fx_asked_ = false;
+                if (!r.scaler) {
+                    fx_supported_ = 0;
+                    fprintf(stderr, "d3d9 metal: MetalFX spatial scaler unavailable; stretching instead\n");
+                    return false;
+                }
+                fx_ = nil;
+                fx_out_ = nil;
+                if (fx_imported_) {
+                    device_->destroy(fx_imported_);
+                    fx_imported_ = {};
+                }
+                fx_ = r.scaler;
+                MTLTextureDescriptor *od =
+                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat
+                                                                       width:ow
+                                                                      height:oh
+                                                                   mipmapped:NO];
+                od.storageMode = MTLStorageModePrivate;
+                od.usage = fx_.outputTextureUsage | MTLTextureUsageShaderRead;
+                fx_out_ = [mtl_ newTextureWithDescriptor:od];
+                fx_imported_ = fx_out_ ? device_->import_texture(fx_out_) : gpu::Texture{};
+                fx_in_w_ = iw;
+                fx_in_h_ = ih;
+                fx_out_w_ = ow;
+                fx_out_h_ = oh;
+                fx_format_ = src.pixelFormat;
+                fprintf(stderr, "d3d9 metal: MetalFX spatial upscale %ux%u -> %ux%u\n", iw, ih, ow, oh);
+            } else {
+                fx_asked_ = true;
+                if (!fx_ || fx_in_w_ != iw || fx_in_h_ != ih || fx_format_ != src.pixelFormat)
+                    return false;
             }
-            MTLFXSpatialScalerDescriptor *sd = [MTLFXSpatialScalerDescriptor new];
-            sd.inputWidth = iw;
-            sd.inputHeight = ih;
-            sd.outputWidth = ow;
-            sd.outputHeight = oh;
-            sd.colorTextureFormat = src.pixelFormat;
-            sd.outputTextureFormat = src.pixelFormat;
-            sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
-            fx_ = [sd newSpatialScalerWithDevice:mtl_];
-            if (!fx_) {
-                fx_supported_ = 0;
-                fprintf(stderr, "d3d9 metal: MetalFX spatial scaler unavailable; stretching instead\n");
-                return false;
-            }
-            MTLTextureDescriptor *od =
-                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat
-                                                                   width:ow
-                                                                  height:oh
-                                                               mipmapped:NO];
-            od.storageMode = MTLStorageModePrivate;
-            od.usage = fx_.outputTextureUsage | MTLTextureUsageShaderRead;
-            fx_out_ = [mtl_ newTextureWithDescriptor:od];
-            fx_imported_ = fx_out_ ? device_->import_texture(fx_out_) : gpu::Texture{};
-            fx_in_w_ = iw;
-            fx_in_h_ = ih;
-            fx_out_w_ = ow;
-            fx_out_h_ = oh;
-            fx_format_ = src.pixelFormat;
-            fprintf(stderr, "d3d9 metal: MetalFX spatial upscale %ux%u -> %ux%u\n", iw, ih, ow, oh);
+        } else if (fx_asked_) {
+            fx_asked_ = false;
+            fx_slot_->settle();   // back at the current scaler's size: a build still running is not wanted
         }
         if (!fx_out_ || !fx_imported_)
+            return false;
+        // Never encoded with a scaler of another size than the textures it is given.
+        if (fx_.inputWidth != iw || fx_.inputHeight != ih || fx_.outputWidth != fx_out_.width ||
+            fx_.outputHeight != fx_out_.height || fx_out_.width != fx_out_w_ || fx_out_.height != fx_out_h_)
             return false;
         if ((src.usage & fx_.colorTextureUsage) != fx_.colorTextureUsage) {
             static bool told = false;
@@ -3184,21 +3353,29 @@ class Renderer final : public D9Backend {
         const uint32_t ch = ls == t.scale ? ih : std::max<uint32_t>(1, (uint32_t)std::lround(h * ls));
         if (!w || !h || !iw || !ih || cw > iw || ch > ih)
             return;
-        // Made again when the game's size or the 3D's (the render quality) changes.
-        if (!split_hi_ || !split_fx_ || split_hi_.width != w || split_hi_.height != h ||
-            split_fx_.inputWidth != iw || split_fx_.inputHeight != ih) {
-            split_release();
-            MTLFXSpatialScalerDescriptor *sd = [MTLFXSpatialScalerDescriptor new];
-            sd.inputWidth = iw;
-            sd.inputHeight = ih;
-            sd.outputWidth = w;
-            sd.outputHeight = h;
-            sd.colorTextureFormat = t.texture.pixelFormat;
-            sd.outputTextureFormat = t.texture.pixelFormat;
-            sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
-            split_fx_ = [sd newSpatialScalerWithDevice:mtl_];
-            if (!split_fx_)
+        // Made again when the game's size or the 3D's (the render quality) changes - in the
+        // background (fx_build_async). Until the new scaler is ready the frame is not split: its
+        // interface is drawn over the smaller 3D, and Present upscales the whole frame, as it
+        // does whenever this pass is off. The old scaler never takes textures of another size.
+        const ScalerKey want{iw, ih, w, h, (uint32_t)t.texture.pixelFormat};
+        if (!split_hi_ || !split_fx_ || split_hi_.width != w || split_hi_.height != h || split_fx_.inputWidth != iw ||
+            split_fx_.inputHeight != ih || split_fx_.colorTextureFormat != t.texture.pixelFormat) {
+            if (split_failed_ && *split_failed_ == want)
                 return;
+            const FxSlot::Request r = split_slot_->request(want);
+            if (r.start)
+                fx_build_async(mtl_, split_slot_, want, "split");
+            if (!r.ready) {
+                split_asked_ = true;
+                return;
+            }
+            split_asked_ = false;
+            if (!r.scaler) {
+                split_failed_ = want;
+                return;
+            }
+            split_release();
+            split_fx_ = r.scaler;
             MTLTextureDescriptor *od = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t.texture.pixelFormat
                                                                                          width:w
                                                                                         height:h
@@ -3210,6 +3387,9 @@ class Renderer final : public D9Backend {
             split_hi_imported_ = split_hi_ ? device_->import_texture(split_hi_) : gpu::Texture{};
             fprintf(stderr, "d3d9 metal: split frame: 3D in %ux%u, upscaled to %ux%u for the interface\n", iw, ih,
                     w, h);
+        } else if (split_asked_) {
+            split_asked_ = false;
+            split_slot_->settle();
         }
         if (!split_hi_ || !split_hi_imported_ ||
             (t.texture.usage & split_fx_.colorTextureUsage) != split_fx_.colorTextureUsage)
@@ -3314,10 +3494,51 @@ class Renderer final : public D9Backend {
 #endif
     }
 
+    // A render target made again at the scale of now, with its picture: the old
+    // texture is stretched over the new one, level by level. A depth buffer
+    // starts empty. Called between frames, nothing in flight.
+    void remake(const HostD9TextureDesc &d) {
+        constexpr uint32_t kOld = 0xfffffffeu; // no id of the game's
+        split_forget(d.id);                    // its own textures, not a split frame's
+        Tex old = textures_[d.id];
+        // The part drawn, of a back buffer under the dynamic share.
+        const float part = old.scale > 0 ? live_scale(d.id, old) / old.scale : 1.0f;
+        textures_[d.id] = Tex{};
+        define(d);
+        const id<MTLTexture> made = textures_[d.id].texture;
+        if (old.texture && made && !old.depth && !old.info.block) {
+            const MTLPixelFormat f = old.texture.pixelFormat;
+            // Not every Apple GPU filters 32-bit floats.
+            const bool nearest = f == MTLPixelFormatR32Float || f == MTLPixelFormatRG32Float ||
+                                 f == MTLPixelFormatRGBA32Float;
+            const NSUInteger levels = std::min(old.texture.mipmapLevelCount, made.mipmapLevelCount);
+            textures_[kOld] = old;
+            for (uint32_t level = 0; level < levels; ++level) {
+                const int32_t w = (int32_t)std::max(d.width >> level, 1u),
+                              h = (int32_t)std::max(d.height >> level, 1u);
+                const int32_t from[4] = {0, 0, (int32_t)std::lround(w * part), (int32_t)std::lround(h * part)};
+                const int32_t to[4] = {0, 0, w, h};
+                HostD9Surface src{}, dst{};
+                src.id = kOld;
+                dst.id = d.id;
+                src.level = dst.level = level;
+                stretch(src, from, dst, to, nearest ? 1 : 2);
+            }
+            textures_.erase(kOld);
+            // One at a time, so that the old textures do not pile up beside the new.
+            flush();
+            wait();
+        }
+        if (old.imported)
+            device_->destroy(old.imported);
+    }
+
     // Follow the drawable: once a different scale has been wanted for a
-    // quarter of a second's worth of frames, every scaled target is made
-    // again at the new size, between frames. Their contents are redrawn by
-    // the game; a target it only draws now and then shows black once.
+    // quarter of a second's worth of frames, every target whose size that
+    // changes is made again, between frames, and takes its picture along: a
+    // game redraws some targets rarely. Heroes V keeps the shadows of what
+    // stands still in one until the camera moves, and with that one emptied
+    // the whole map stood in the shade.
     void follow_drawable() {
         const float want = wanted_scale();
         if (want <= 0 || std::fabs(want - scale_) < 0.01f) {
@@ -3335,12 +3556,12 @@ class Renderer final : public D9Backend {
         g_fitted_depth_entries = 0;
         std::vector<HostD9TextureDesc> again;
         for (auto &kv : textures_)
-            if (kv.second.scale != 1.0f ||
-                ((kv.second.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH)) &&
-                 kv.second.desc.kind == HOST_D9_TEX_2D))
+            if ((kv.second.depth ||
+                 (kv.second.desc.usage & (HOST_D9_USAGE_RENDERTARGET | HOST_D9_USAGE_DEPTH))) &&
+                kv.second.desc.kind == HOST_D9_TEX_2D && target_scale(kv.second.desc, kv.second.depth) != kv.second.scale)
                 again.push_back(kv.second.desc);
         for (const HostD9TextureDesc &d : again)
-            define(d);
+            remake(d);
         fprintf(stderr, "d3d9: render targets now at %.2fx the game's size\n", scale_);
     }
 
@@ -3478,9 +3699,15 @@ class Renderer final : public D9Backend {
             dz = depth_for_size(dt->texture, pass_color_[0], 0, pass_samples_);
             depth_unmatched = true;
         }
+        // Large enough as the game sees them, too: a shadow map drawn at twice its size (target_scale)
+        // has a depth buffer that is not, and gets one that fits below.
+        const Tex *c0 = pass_color_[0] ? tex_ptr(t.color[0].id) : nullptr;
+        const bool covers = c0 && dt && c0->desc.kind == HOST_D9_TEX_2D && dt->scale < c0->scale &&
+                            dt->desc.width >= c0->desc.width >> t.color[0].level &&
+                            dt->desc.height >= c0->desc.height >> t.color[0].level;
         if (dz && dz.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 && pass_color_[0] &&
-            dz.width >= pass_color_[0].width >> t.color[0].level &&
-            dz.height >= pass_color_[0].height >> t.color[0].level) {
+            (covers || (dz.width >= pass_color_[0].width >> t.color[0].level &&
+                        dz.height >= pass_color_[0].height >> t.color[0].level))) {
             pass_depth_ = dz;
             if (dt)
                 dt->used = serial_ + (cmd_ ? 0 : 1);
@@ -4435,6 +4662,13 @@ class Renderer final : public D9Backend {
     uint32_t fx_in_w_ = 0, fx_in_h_ = 0, fx_out_w_ = 0, fx_out_h_ = 0;
     MTLPixelFormat fx_format_ = MTLPixelFormatInvalid;
     mutable int fx_supported_ = -1; // a cache filled by the const metalfx_available
+#if RECOMP_HAVE_METALFX
+    // The scalers being made in the background (fx_build_async); the build loop holds its own
+    // reference, so a renderer gone first only drops the result.
+    std::shared_ptr<FxSlot> fx_slot_ = std::make_shared<FxSlot>(), split_slot_ = std::make_shared<FxSlot>();
+    std::optional<ScalerKey> split_failed_; // a split configuration MetalFX could not make: not asked again
+#endif
+    bool fx_asked_ = false, split_asked_ = false; // a configuration other than the current one was asked for
     // Split resolution (scene_end): the back buffer's own texture, at the render quality's
     // scale, holds the frame's 3D; at the scene's end MetalFX upscales it into split_hi_ at
     // the game's size, and the back buffer (and the depth buffer drawn with it) point at
@@ -4494,6 +4728,16 @@ class Renderer final : public D9Backend {
     int pass_slot_ = -1;
     HostD9Target pass_target_{};
     float pass_scale_ = 1.0f;
+    // mods_shadow_quality; RECOMP_D3D9_SHADOWS 0..2 overrides it, 3 also takes the wider kernel.
+    // Read when the game first draws or makes such a texture: the renderer is there before the settings are.
+    int shadow_quality() {
+        if (shadow_quality_ < 0) {
+            const char *v = recomp_env("D3D9_SHADOWS");
+            shadow_quality_ = v && *v ? std::clamp(atoi(v), 0, 3) : mods_shadow_quality();
+        }
+        return shadow_quality_;
+    }
+    int shadow_quality_ = -1;
     uint32_t pass_samples_ = 1; // sample count of the open pass's attachments
     bool pass_fitted_depth_ = false;
     // Test155 allocation watch (see note_alloc / alloc_watch).
